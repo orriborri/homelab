@@ -55,3 +55,45 @@ test('GET /api/locations lists locations and GET / serves the page', async (t) =
   assert.match(page.headers.get('content-type'), /text\/html/);
   assert.equal((await fetch(`${base}/api/scan`)).status, 404);
 });
+
+// Minimal valid-looking image header; the fake reader below never decodes it.
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0]);
+
+async function setupOcr(readText) {
+  const fake = await startFakeGrocy();
+  const server = createApp({ grocyUrl: fake.url, apiKey: 'secret', locationId: 1, defaultBestBeforeDays: 30, catalogue: async () => null, readText });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const post = async (body) => {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/date`, { method: 'POST', body });
+    return { status: res.status, body: await res.json() };
+  };
+  return { fake, post, close: () => { server.close(); fake.close(); } };
+}
+
+test('an image is read and the best-before date comes back without touching Grocy', async (t) => {
+  const { fake, post, close } = await setupOcr(async () => 'Parasta ennen 03.05.2037\n');
+  t.after(close);
+  const res = await post(JPEG);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.best, '2037-05-03');
+  assert.match(res.body.text, /Parasta ennen/);
+  assert.deepEqual(fake.state.calls, []);
+});
+
+test('non-images, empty bodies and oversized images are refused before OCR runs', async (t) => {
+  let runs = 0;
+  const { post, close } = await setupOcr(async () => { runs++; return ''; });
+  t.after(close);
+  assert.equal((await post('not an image')).status, 400);
+  assert.equal((await post(Buffer.alloc(0))).status, 400);
+  assert.equal((await post(Buffer.concat([JPEG, Buffer.alloc(4_100_000)]))).status, 413);
+  assert.equal(runs, 0);
+});
+
+test('an OCR failure is a bad gateway with the reason', async (t) => {
+  const { post, close } = await setupOcr(async () => { throw new Error('tesseract exited with 1'); });
+  t.after(close);
+  const res = await post(JPEG);
+  assert.equal(res.status, 502);
+  assert.match(res.body.error, /could not read the image: tesseract exited with 1/);
+});

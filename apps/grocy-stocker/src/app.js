@@ -1,18 +1,21 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { cabinetCodes } from './cabinets.js';
+import { parseDates } from './dates.js';
 
 const INDEX = readFileSync(new URL('../public/index.html', import.meta.url));
 const EAN = /^\d{8,14}$/;
 const LOCATION = /^[A-Z]\d{2}-\d{2}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BODY_BYTES = 10_000;
+const MAX_IMAGE_BYTES = 4_000_000;
+const IMAGE_MAGIC = [[0xff, 0xd8, 0xff], [0x89, 0x50, 0x4e, 0x47]]; // JPEG, PNG
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createApp({ grocyUrl, apiKey, catalogue, locationId, defaultBestBeforeDays }) {
+export function createApp({ grocyUrl, apiKey, catalogue, locationId, defaultBestBeforeDays, readText }) {
   async function grocy(method, path, body) {
     const res = await fetch(grocyUrl + path, {
       method,
@@ -117,7 +120,29 @@ export function createApp({ grocyUrl, apiKey, catalogue, locationId, defaultBest
     return (await grocy('GET', '/api/objects/locations')).map(({ id, name, description }) => ({ id, name, description }));
   }
 
-  const routes = { 'POST /api/scan': scan, 'POST /api/cabinets': addCabinet, 'GET /api/locations': listLocations };
+  async function dateFromImage(image) {
+    if (!readText) throw new HttpError(501, 'reading dates is not configured');
+    if (!IMAGE_MAGIC.some(magic => magic.every((byte, i) => image[i] === byte))) throw new HttpError(400, 'send a JPEG or PNG image');
+    const text = await readText(image).catch(err => { throw new HttpError(502, `could not read the image: ${err.message}`); });
+    return { status: 'ok', ...parseDates(text), text: text.trim().slice(0, 300) };
+  }
+
+  // A route's run() gets the raw body for POSTs, so JSON routes are wrapped to parse it.
+  const json = run => ({
+    limit: MAX_BODY_BYTES,
+    run: async (raw) => {
+      let payload;
+      try { payload = JSON.parse(raw.toString('utf8')); } catch { throw new HttpError(400, 'invalid JSON'); }
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw new HttpError(400, 'body must be a JSON object');
+      return run(payload);
+    }
+  });
+  const routes = {
+    'POST /api/scan': json(scan),
+    'POST /api/cabinets': json(addCabinet),
+    'POST /api/date': { limit: MAX_IMAGE_BYTES, run: dateFromImage },
+    'GET /api/locations': { run: listLocations }
+  };
 
   return http.createServer(async (req, res) => {
     const reply = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -128,17 +153,18 @@ export function createApp({ grocyUrl, apiKey, catalogue, locationId, defaultBest
     try {
       const route = routes[`${req.method} ${req.url}`];
       if (!route) throw new HttpError(404, 'not found');
-      let payload = {};
+      let body;
       if (req.method === 'POST') {
-        let raw = '';
+        const chunks = [];
+        let size = 0;
         for await (const chunk of req) {
-          raw += chunk;
-          if (raw.length > MAX_BODY_BYTES) throw new HttpError(413, 'request body too large');
+          size += chunk.length;
+          if (size > route.limit) throw new HttpError(413, 'request body too large');
+          chunks.push(chunk);
         }
-        try { payload = JSON.parse(raw); } catch { throw new HttpError(400, 'invalid JSON'); }
-        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) throw new HttpError(400, 'body must be a JSON object');
+        body = Buffer.concat(chunks);
       }
-      reply(200, await route(payload));
+      reply(200, await route.run(body));
     } catch (err) {
       reply(err.status ?? 502, { status: 'error', error: err.message });
     }

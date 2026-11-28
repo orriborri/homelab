@@ -19,7 +19,9 @@
   button { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; cursor: pointer; }
   button.plain { background: transparent; color: var(--text); border-color: var(--line); }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  video { width: 100%; border-radius: 10px; background: #000; max-height: 40vh; object-fit: cover; }
+  video { width: 100%; border-radius: 10px; background: #000; max-height: 40vh; object-fit: contain; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: .9rem; }
+  .check input { width: auto; min-height: 0; }
   #log { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   #log li { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); font-size: .9rem; overflow-wrap: anywhere; }
   #log li.err { color: var(--bad); }
@@ -50,6 +52,8 @@
       <label>Best before <input id="date" type="date"></label>
       <label>Count <input id="count" type="number" min="1" value="1" inputmode="numeric"></label>
     </div>
+    <button id="readDate" type="button" class="plain">Read date with camera</button>
+    <label class="check"><input id="askDate" type="checkbox"> After a barcode scan, wait for the date</label>
     <button id="add" type="button">Add to stock</button>
     <ul id="log" aria-live="polite"></ul>
   </section>
@@ -149,7 +153,7 @@ $('camera').onclick = async () => {
   if (stream) return stopCamera();
   if (!('BarcodeDetector' in window)) { $('cameraHint').textContent = "This browser can't scan barcodes. Type the code instead (Chrome on Android works)."; return; }
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
   } catch (err) { $('cameraHint').textContent = `Camera unavailable: ${err.message}`; return; }
   const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'qr_code'] });
   $('video').srcObject = stream;
@@ -163,8 +167,39 @@ $('camera').onclick = async () => {
     last = { code, at: Date.now() };
     navigator.vibrate?.(60);
     if (LOCATION.test(code)) setLocation(code);
-    else add(code);
+    else if (!$('askDate').checked) add(code);
+    else if (EAN.test(code) && code !== $('ean').value) { // the same code still in view must not wipe a date just read
+      $('ean').value = code;
+      $('date').value = '';
+      log(`Barcode ${code}: point at the date, tap "Read date with camera", then "Add to stock"`);
+    }
   }, 300);
+};
+
+$('askDate').checked = store.get('askDate') !== 'no';
+$('askDate').onchange = () => store.set('askDate', $('askDate').checked ? 'yes' : 'no');
+
+$('readDate').onclick = async () => {
+  const video = $('video');
+  if (!stream) return log('Start the camera first, then point it at the date', true);
+  const scale = Math.min(1, 1920 / Math.max(video.videoWidth, video.videoHeight));
+  const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(video.videoWidth * scale), height: Math.round(video.videoHeight * scale) });
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+  $('readDate').disabled = true;
+  $('readDate').textContent = 'Reading…';
+  try {
+    const res = await fetch('/api/date', { method: 'POST', body: image });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    if (!body.best) log(`No date found. Text read: "${(body.text || '').replace(/\s+/g, ' ').slice(0, 80)}"`, true);
+    else {
+      $('date').value = body.best;
+      const others = body.dates.filter(d => d !== body.best);
+      log(`Best before ${body.best}${others.length ? ` (also saw ${others.join(', ')})` : ''}`);
+    }
+  } catch (err) { log(`Date: ${err.message}`, true); }
+  finally { $('readDate').disabled = false; $('readDate').textContent = 'Read date with camera'; }
 };
 
 $('cabinetForm').onsubmit = async (e) => {
