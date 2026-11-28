@@ -28,3 +28,9 @@ configMapGenerator:
     options:
       labels:
         grafana_dashboard: "1"
+  - name: electricity-dashboard
+    files:
+      - dashboards/electricity.json
+    options:
+      labels:
+        grafana_dashboard: "1"
