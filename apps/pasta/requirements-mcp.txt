@@ -237,9 +237,9 @@ mcp==2.3.0 \
     --hash=sha256:8b147a50441cf059dc88c684e0aeed3687f0aa0f39c6cde7b90330effd2b34d8 \
     --hash=sha256:dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377
     # via mcp-proxy
-mcp-proxy==0.15.0 \
-    --hash=sha256:615d6bce70e20beb26de5d3a9caa5ceca70148b6962cb88fb800866f83b00b7a \
-    --hash=sha256:f1f51cf1166af1a0928098b3b9fff77b165104d271c6e9e0c2d4a00852e73baa
+mcp-proxy==0.15.1 \
+    --hash=sha256:c55a8cfc700f92b1357b2b4c290ba6ccec07a00196ee818a2aefb1ec9b34e24f \
+    --hash=sha256:fbb717d201d571372fe9e32d98ff86af2653ce1d716bdf7c750887fa5b345254
 pycparser==3.12 \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
