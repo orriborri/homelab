@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: grocy-stocker
-          image: ghcr.io/orriborri/homelab-grocy-stocker:8d0b28ef0bd66525839027177c7b1f7bbbb7311f@sha256:625dee117960f86ba0912ee83fa744fbaa08ac9a7e13845d927aeca15a4ddc9d
+          image: ghcr.io/orriborri/homelab-grocy-stocker:2397b152e18c4b169cae40d180df5a14b8cbbb24@sha256:c447b68111239fa5e93626b1cbc18597dfe9ed2cda6ecd243ef80e5be7759a45
           env:
             - name: GROCY_URL
               value: http://grocy.default.svc.cluster.local
@@ -40,10 +40,10 @@ spec:
           resources:
             requests:
               cpu: 10m
-              memory: 32Mi
+              memory: 64Mi
             limits:
-              cpu: 200m
-              memory: 128Mi
+              cpu: "1"
+              memory: 512Mi
           securityContext:
             runAsNonRoot: true
             runAsUser: 1000
@@ -53,3 +53,9 @@ spec:
             capabilities:
               drop:
                 - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
