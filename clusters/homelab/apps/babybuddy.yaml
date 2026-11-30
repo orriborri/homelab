@@ -1,0 +1,18 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: babybuddy
+spec:
+  interval: 1h
+  timeout: 5m
+  retryInterval: 10s
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./apps/babybuddy
+  prune: true
+  wait: true
+  dependsOn:
+    - name: cert-manager
+    - name: ingress-nginx-private
+    - name: nfs-subdir-external-provisioner

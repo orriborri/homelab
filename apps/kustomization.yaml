@@ -1,6 +1,7 @@
 resources:
   - actual/
   - audiobookshelf/
+  - babybuddy/
   - calibre/
   - hermes/
   - second-brain/
