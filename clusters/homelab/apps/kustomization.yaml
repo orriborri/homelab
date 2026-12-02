@@ -41,5 +41,6 @@ resources:
   - kitchenowl.yaml
   - grocy.yaml
   - grocy-stocker.yaml
+  - pbe-influx.yaml
   - firefly.yaml
   - babybuddy.yaml

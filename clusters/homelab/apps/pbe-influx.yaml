@@ -1,0 +1,20 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: pbe-influx
+spec:
+  # Suspended until the image digest and pbe-credentials secret exist; see docs/influxdb.md.
+  suspend: true
+  interval: 1h
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./apps/pbe-influx
+  prune: true
+  dependsOn:
+    - name: influxdb
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-gpg
