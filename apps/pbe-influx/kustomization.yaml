@@ -3,4 +3,4 @@ kind: Kustomization
 namespace: influxdb
 resources:
   - cronjob.yaml
-  # Add ./credentials.yaml once it is SOPS-encrypted (secret pbe-credentials: username, password).
+  - credentials.yaml
