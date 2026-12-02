@@ -19,11 +19,14 @@ fn cognito(c: &Client, target: &str, body: Value) -> Result<Value, String> {
         .body(body.to_string())
         .send()
         .map_err(|_| format!("{target}_unreachable"))?;
-    if !r.status().is_success() {
-        // Cognito error bodies can name the user; report the status only.
-        return Err(format!("{target}_rejected_{}", r.status().as_u16()));
+    let status = r.status();
+    let body: Value = r.json().map_err(|_| format!("{target}_bad_response"))?;
+    if !status.is_success() {
+        // The message can name the user; only the exception class is safe to report.
+        let kind: String = body["__type"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).take(60).collect();
+        return Err(format!("{target}_rejected_{}_{kind}", status.as_u16()));
     }
-    r.json().map_err(|_| format!("{target}_bad_response"))
+    Ok(body)
 }
 
 /// Sign in and return the ID token GraphQL expects as its authorization header.
