@@ -1,6 +1,6 @@
 //! Cognito USER_SRP_AUTH, ported from pycognito's `aws_srp.py` (checked against it in tests).
 use base64::{engine::general_purpose::STANDARD, Engine};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use num_bigint::BigInt;
 use sha2::{Digest, Sha256};
 
