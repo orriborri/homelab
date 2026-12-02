@@ -99,3 +99,22 @@ kubectl --kubeconfig .talos-local/kubeconfig -n influxdb \
 - [Home Assistant InfluxDB integration](https://www.home-assistant.io/integrations/influxdb/)
 - [InfluxDB 2 token permissions](https://docs.influxdata.com/influxdb/v2/admin/tokens/create-token/)
 - [InfluxData Helm chart](https://github.com/influxdata/helm-charts/tree/master/charts/influxdb2)
+
+## PBE consumption sync
+
+`apps/pbe-influx` is a Rust CronJob (hourly, `influxdb` namespace) that signs in
+to PBE Online with the same SRP login as `p-e-ha`, reads the last 11 days of
+quarter-hour consumption, and writes complete hours as measurement
+`pbe_consumption` (field `kwh`, plus `settled`, true when every quarter has PBE
+status 136) to the `homeassistant` bucket. Rewriting an hour replaces it, so
+PBE's corrections flow through. Hours with missing quarters are not written.
+It uses the existing `influxdb-homeassistant` write token.
+
+Its Flux Kustomization is `suspend: true`. To enable it:
+
+1. Merge so the `pbe-influx-image` workflow publishes the image; put its digest in `apps/pbe-influx/cronjob.yaml`.
+2. Create `apps/pbe-influx/credentials.yaml` (Secret `pbe-credentials`, keys `username`, `password`) with `sops`, and list it in the kustomization.
+3. Remove `suspend: true`, then check `kubectl -n influxdb logs job/<latest pbe-influx job>`.
+
+It expects exactly one customer and one metering point on the account and
+fails otherwise. Set `DAYS` for a longer backfill (default 11).
