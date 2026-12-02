@@ -3,8 +3,6 @@ kind: Kustomization
 metadata:
   name: pbe-influx
 spec:
-  # Suspended until the image digest and pbe-credentials secret exist; see docs/influxdb.md.
-  suspend: true
   interval: 1h
   timeout: 5m
   sourceRef:

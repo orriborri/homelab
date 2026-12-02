@@ -110,7 +110,7 @@ status 136) to the `homeassistant` bucket. Rewriting an hour replaces it, so
 PBE's corrections flow through. Hours with missing quarters are not written.
 It uses the existing `influxdb-homeassistant` write token.
 
-Its Flux Kustomization is `suspend: true`. To enable it:
+Enabled. Setup steps, for reference:
 
 1. Done: the image is built and its digest is pinned in `apps/pbe-influx/cronjob.yaml`.
 2. Create `apps/pbe-influx/credentials.yaml` (Secret `pbe-credentials`, keys `username`, `password`) with `sops`, and list it in the kustomization.
