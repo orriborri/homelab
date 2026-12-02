@@ -19,8 +19,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: pbe-influx
-              # Replace with the digest printed by the pbe-influx-image workflow.
-              image: ghcr.io/orriborri/homelab-pbe-influx:main
+              image: ghcr.io/orriborri/homelab-pbe-influx:c895dff40142011be53bb455a8c3f9540f0ef1f8@sha256:c88e6be498b55e92562b823ed7be62bd94bea8fa7ec91da4a018855b263b9f4f
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
