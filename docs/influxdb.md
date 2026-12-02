@@ -112,7 +112,7 @@ It uses the existing `influxdb-homeassistant` write token.
 
 Its Flux Kustomization is `suspend: true`. To enable it:
 
-1. Merge so the `pbe-influx-image` workflow publishes the image; put its digest in `apps/pbe-influx/cronjob.yaml`.
+1. Done: the image is built and its digest is pinned in `apps/pbe-influx/cronjob.yaml`.
 2. Create `apps/pbe-influx/credentials.yaml` (Secret `pbe-credentials`, keys `username`, `password`) with `sops`, and list it in the kustomization.
 3. Remove `suspend: true`, then check `kubectl -n influxdb logs job/<latest pbe-influx job>`.
 
