@@ -1,0 +1,186 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frigate-config
+  namespace: default
+data:
+  config.yml: |
+    mqtt:
+      host: mqtt.default.svc.cluster.local
+      user: frigate
+      password: "{FRIGATE_MQTT_PASSWORD}"
+    # shortcut: CPU detector, fine for one low-fps camera; add a Coral/GPU if it lags
+    detectors:
+      cpu:
+        type: cpu
+        num_threads: 2
+    classification:
+      bird:
+        enabled: true # adds the species as the sub_label of each "bird" object
+        threshold: 0.7
+    objects:
+      track: [bird]
+    cameras:
+      feeder:
+        ffmpeg:
+          inputs:
+            - path: "{FRIGATE_FEEDER_RTSP_URL}"
+              roles: [detect, record]
+        detect:
+          width: 1280
+          height: 720
+          fps: 5
+        snapshots:
+          enabled: true
+        record:
+          enabled: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: frigate-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: syno-storage # sqlite db: keep off NFS
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: frigate-media
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: homelab-nfs
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frigate
+  namespace: default
+spec:
+  selector:
+    app: frigate
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: frigate-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: ${LETSENCRYPT_CLUSTER_ISSUER}
+spec:
+  ingressClassName: private
+  tls:
+    - hosts:
+        - frigate.orriborri.com
+      secretName: frigate-tls
+  rules:
+    - host: frigate.orriborri.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frigate
+                port:
+                  number: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frigate
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: frigate
+  template:
+    metadata:
+      labels:
+        app: frigate
+    spec:
+      initContainers:
+        # Frigate rewrites config.yml in place, so copy it onto the writable volume
+        - name: seed-config
+          image: busybox:1.37
+          command: [sh, -c, 'cp /seed/config.yml /config/config.yml']
+          volumeMounts:
+            - {name: seed, mountPath: /seed}
+            - {name: data, mountPath: /config}
+      containers:
+        - name: frigate
+          image: ghcr.io/blakeblackshear/frigate:0.16.0
+          envFrom:
+            - secretRef:
+                name: frigate-env
+          env:
+            - name: TZ
+              value: "Europe/Helsinki"
+          ports:
+            - containerPort: 5000
+          volumeMounts:
+            - {name: data, mountPath: /config}
+            - {name: media, mountPath: /media/frigate}
+            - {name: shm, mountPath: /dev/shm}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: 3000m, memory: 3Gi}
+          readinessProbe:
+            httpGet: {path: /api/version, port: 5000}
+            initialDelaySeconds: 30
+      volumes:
+        - name: seed
+          configMap: {name: frigate-config}
+        - name: data
+          persistentVolumeClaim: {claimName: frigate-data}
+        - name: media
+          persistentVolumeClaim: {claimName: frigate-media}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bird-counter
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bird-counter
+  template:
+    metadata:
+      labels:
+        app: bird-counter
+    spec:
+      containers:
+        - name: bird-counter
+          # TODO: build from ./counter and pin as ghcr.io/...:<sha>@sha256:<digest> from the bird-counter-image workflow
+          image: ghcr.io/orriborri/homelab-bird-counter:latest
+          env:
+            - name: MQTT_USER
+              value: frigate
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: frigate-env, key: FRIGATE_MQTT_PASSWORD}
+            - name: INFLUX_TOKEN
+              valueFrom:
+                secretKeyRef: {name: frigate-env, key: INFLUX_TOKEN}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}

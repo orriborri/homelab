@@ -46,6 +46,11 @@ jobs:
       - name: Check Flux definitions are registered
         run: bash scripts/check-flux-registration.sh
 
+      - name: Check in-cluster service addresses
+        run: |
+          pip install --quiet pyyaml
+          python3 scripts/check-service-refs.py
+
       - name: Verify artifacts
         run: ls -la .artifacts/
 

@@ -22,7 +22,8 @@ pkgs.mkShell {
 
     # General
     bashInteractive
-    pre-commit
+    # wrapped: pre-commit's python deps propagate pytestCheckHook, which spams every nix-shell run
+    (writeShellScriptBin "pre-commit" ''exec ${pre-commit}/bin/pre-commit "$@"'')
     git
     jq
     yq-go

@@ -1,0 +1,12 @@
+# Webcam -> H.264 RTSP at rtsp://<pi>:8554/feeder. Pi 3B has no usable HW encoder here, so libx264 at 5 fps.
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+paths:
+  feeder:
+    runOnInit: >-
+      ffmpeg -hide_banner -loglevel warning -f v4l2 -input_format mjpeg -video_size 1280x720 -framerate 10 -i /dev/video0
+      -vf fps=5 -c:v libx264 -preset ultrafast -tune zerolatency -g 10 -pix_fmt yuv420p
+      -f rtsp rtsp://localhost:$RTSP_PORT/$MTX_PATH
+    runOnInitRestart: yes

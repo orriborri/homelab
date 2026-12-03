@@ -1,0 +1,4 @@
+# Services created by Helm charts under another name than the release: svc.namespace
+kubernetes.default
+observability-loki-gateway.observability
+observability-metrics-prometheus.observability

@@ -26,6 +26,7 @@ resources:
   - infrastructure/rtl433.yaml
   - infrastructure/bluetooth.yaml
   - apps/mosquitto.yaml
+  - apps/frigate.yaml
   - apps/grocy.yaml
   - apps/grocy-stocker.yaml
   - apps/pbe-influx.yaml

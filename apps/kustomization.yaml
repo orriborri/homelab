@@ -15,6 +15,7 @@ resources:
   - kitchenowl/
   - mealie/
   - mosquitto/
+  - frigate/
   - n8n/
 
 

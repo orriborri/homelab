@@ -22,6 +22,7 @@ When adding a workload, register its manifests in its local Kustomization, put i
 - `pre-commit run --all-files`: run the configured secret checks.
 - `kubectl kustomize apps/<app>`: render a workload locally; repeat for changed infrastructure directories.
 - `kubectl kustomize clusters/homelab`: check the cluster entrypoint renders.
+- `python3 scripts/check-service-refs.py`: every plaintext `<svc>.<ns>.svc` address must name a real Service (CI runs it).
 - `flux get all -A` and `kubectl get pods -A`: inspect reconciliation and runtime health on the configured cluster.
 
 Manifests have no local build or development server; Flux deploys the committed ones. Apps with source are built into images by the `<app>-image` workflows. Pin the result in the app's `deployment.yaml` as `ghcr.io/...:<sha>@sha256:<digest>`; the workflow log prints the digest.
