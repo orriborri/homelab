@@ -14,6 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Every kind: Secret must be SOPS-encrypted
+      - name: Forbid unencrypted secrets
+        run: pipx run pre-commit run forbid-secrets --all-files
+
+      # Scans only the commits in this push or PR; older history has known leaks
+      - name: Scan new commits for credentials
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   validate:
     runs-on: ubuntu-latest
     steps:

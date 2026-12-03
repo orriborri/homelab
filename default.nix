@@ -22,8 +22,11 @@ pkgs.mkShell {
 
     # General
     bashInteractive
-    # wrapped: pre-commit's python deps propagate pytestCheckHook, which spams every nix-shell run
-    (writeShellScriptBin "pre-commit" ''exec ${pre-commit}/bin/pre-commit "$@"'')
+    # wrapped: pre-commit's python deps propagate pytestCheckHook, which spams every nix-shell run.
+    # PYTHONPATH: this nixpkgs' virtualenv imports packaging without declaring it; hook envs fail to build otherwise.
+    (writeShellScriptBin "pre-commit" ''
+      PYTHONPATH=${python3Packages.makePythonPath [ python3Packages.packaging ]} exec ${pre-commit}/bin/pre-commit "$@"
+    '')
     git
     jq
     yq-go
