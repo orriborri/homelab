@@ -52,7 +52,7 @@ To follow this guide, you need the following:
 - The [nix package manager](https://nixos.org/download.html).
 - [A fork of this repo](https://github.com/orriborri/homelab/fork).
 - A GitHub personal access token with repo permissions. This is needed by Flux to read your (possibly private) repo and push some initial manifests. See the GitHub documentation on [creating a personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token).
-- A GPG key for encrypting & decrypting secrets with Mozilla SOPS. Follow [this guide](https://fluxcd.io/flux/guides/mozilla-sops/#generate-a-gpg-key) until `Store the key fingerprint as an environment variable`.
+- A post-quantum age key for SOPS: `age-keygen -pq -o ~/.config/sops/age/keys.txt` (age ≥ 1.3). Put its `age1pq1…` public key in `.sops.yaml`.
 - NFS or iSCSI mounts on a NAS if any of your workloads need persistent storage.
 - A domain name if you want to provide access to certain cluster services from outside your home network.
 
@@ -98,9 +98,6 @@ below are retained as the historical bootstrap guide.
 
   # Write down your GitHub username here
   export GITHUB_USER="XXXXXXXXXX"
-
-  # Paste your GPG key fingerprint from the prerequisites here
-  export SOPS_PGP_FP="XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 
   export NIXPKGS_ALLOW_UNFREE=1
 
@@ -167,9 +164,9 @@ below are retained as the historical bootstrap guide.
     Set `PODINFO_DOMAIN_NAME` to some valid domain name of your choice.
 
     Keep replacement secrets local until encrypted. The root `.sops.yaml` selects
-  fields to encrypt but does not configure a recipient. Encrypt using your key:
+  fields to encrypt and the age recipient. Encrypt:
 
-    `sops --encrypt --pgp "$SOPS_PGP_FP" --in-place clusters/homelab/cluster-secrets.yaml`
+    `sops --encrypt --in-place clusters/homelab/cluster-secrets.yaml`
 
     If you want to make further changes to the file, run:
 
@@ -181,12 +178,10 @@ below are retained as the historical bootstrap guide.
 # Create flux-system namespace or below command will fail
 kubectl create namespace flux-system
 
-# Export the public and private keypair from your local GPG keyring and
-# create a Kubernetes secret named sops-gpg in the flux-system namespace
-gpg --export-secret-keys --armor "${SOPS_PGP_FP}" |
+# Create the Flux decryption secret from your age key (name sops-gpg is historical)
 kubectl create secret generic sops-gpg \
 --namespace=flux-system \
---from-file=sops.asc=/dev/stdin
+--from-file=identity.agekey=$HOME/.config/sops/age/keys.txt
 
 # Inject cluster secrets to circumvent dependency issue
 sops --decrypt clusters/homelab/cluster-secrets.yaml | kubectl apply -f -
