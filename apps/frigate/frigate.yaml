@@ -117,7 +117,7 @@ spec:
       initContainers:
         # Frigate rewrites config.yml in place, so copy it onto the writable volume
         - name: seed-config
-          image: busybox:1.37
+          image: busybox:1.38
           command: [sh, -c, 'cp /seed/config.yml /config/config.yml']
           volumeMounts:
             - {name: seed, mountPath: /seed}
