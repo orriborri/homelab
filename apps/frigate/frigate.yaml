@@ -124,7 +124,7 @@ spec:
             - {name: data, mountPath: /config}
       containers:
         - name: frigate
-          image: ghcr.io/blakeblackshear/frigate:0.16.0
+          image: ghcr.io/blakeblackshear/frigate:0.18.3
           envFrom:
             - secretRef:
                 name: frigate-env
