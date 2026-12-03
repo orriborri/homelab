@@ -6,3 +6,5 @@
 /bootstrap/github-deploy.key
 /bootstrap/github-deploy.key.pub
 .decrypted~*
+/talosconfig
+/talosconfig.*
