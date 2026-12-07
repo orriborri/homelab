@@ -173,7 +173,7 @@ spec:
     spec:
       containers:
         - name: bird-counter
-          image: ghcr.io/orriborri/homelab-bird-counter:d9ac752e73c585765591843410049c77894cf848@sha256:dfd0ca458a824359e1e7ad0748e3af5ffb69c08b1554351bd07d2d8f724a0815
+          image: ghcr.io/orriborri/homelab-bird-counter:3218ee404d519bced31ddd88b2df27a70143c8ef@sha256:6ce505ea0ea9425a08968be2290fbc0a75ee6ff4e9740f1cd74752a3c6ecc6c8
           env:
             - name: MQTT_USER
               value: frigate
