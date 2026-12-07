@@ -29,7 +29,7 @@ data:
         detect:
           width: 1280
           height: 720
-          fps: 5
+          fps: 3 # birds at a feeder sit still enough; 5 kept the CPU detector busy on night noise
         snapshots:
           enabled: true
           retain:
