@@ -141,7 +141,7 @@ spec:
             - {name: shm, mountPath: /dev/shm}
           resources:
             # shortcut: tiny request so it schedules on the full-by-requests workers; raise it if detection lags
-            requests: {cpu: 100m, memory: 1Gi}
+            requests: {cpu: 50m, memory: 1Gi}
             limits: {cpu: 3000m, memory: 3Gi}
           readinessProbe:
             httpGet: {path: /api/version, port: 5000}

@@ -1,4 +1,5 @@
-FROM rust:1-slim AS build
+# bookworm to match the distroless debian12 runtime glibc
+FROM rust:1-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
