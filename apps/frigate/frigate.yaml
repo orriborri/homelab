@@ -32,6 +32,8 @@ data:
           fps: 5
         snapshots:
           enabled: true
+          retain:
+            default: 30
         record:
           enabled: false
 ---
@@ -138,7 +140,8 @@ spec:
             - {name: media, mountPath: /media/frigate}
             - {name: shm, mountPath: /dev/shm}
           resources:
-            requests: {cpu: 500m, memory: 1Gi}
+            # shortcut: tiny request so it schedules on the full-by-requests workers; raise it if detection lags
+            requests: {cpu: 100m, memory: 1Gi}
             limits: {cpu: 3000m, memory: 3Gi}
           readinessProbe:
             httpGet: {path: /api/version, port: 5000}
@@ -170,8 +173,7 @@ spec:
     spec:
       containers:
         - name: bird-counter
-          # TODO: build from ./counter and pin as ghcr.io/...:<sha>@sha256:<digest> from the bird-counter-image workflow
-          image: ghcr.io/orriborri/homelab-bird-counter:latest
+          image: ghcr.io/orriborri/homelab-bird-counter:d9ac752e73c585765591843410049c77894cf848@sha256:dfd0ca458a824359e1e7ad0748e3af5ffb69c08b1554351bd07d2d8f724a0815
           env:
             - name: MQTT_USER
               value: frigate
