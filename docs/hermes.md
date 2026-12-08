@@ -13,169 +13,48 @@ repository.
 
 ## Deployment
 
-- The official `nousresearch/hermes-agent:v0.23.1` image is pinned by digest.
-- One replica with `Recreate` prevents overlapping gateways using the same state.
-- A 10 GiB `syno-storage` PVC holds `/opt/data`: configuration, credentials,
-  sessions, SQLite databases, memories, skills, and the working directory.
-- Resource requests are 250m CPU and 512 MiB RAM; limits are one CPU and 2 GiB
-  RAM. Increase memory if browser or other subprocess-heavy tasks require it.
-- The dashboard is at <https://hermes.orriborri.com> through the `private`
-  ingress controller (`192.168.11.99`). It retains its username/password gate;
-  the API listener stays on loopback. The hostname requires LAN or VPN access
-  to the ingress address.
-- cert-manager issues `hermes-tls` with the existing `letsencrypt-prod`
-  Cloudflare DNS01 solver. The Cloudflare DNS-only A record points at
-  `192.168.11.99` with TTL 300. It is managed directly for now; the Ingress is
-  excluded from external-dns until that controller is explicitly adopted.
-- A short-lived Kubernetes service account token is projected only into the
-  Hermes container for read-only cluster inspection. No host paths or container
-  runtime socket are mounted. Tool commands run locally as UID 10000.
-  The image entrypoint starts as root to prepare storage and its supervisor,
-  then drops the agent and dashboard to the Hermes user.
+Since 2026-12-08 Hermes runs on its own Proxmox VM instead of in Kubernetes.
+Host details are in the private `infra-docs` network inventory.
 
-The current Flannel network does not provide policy enforcement by itself.
-The namespace and read-only service account do not prevent access to other
-network services. Add Home Assistant and other integrations deliberately with
-their own credentials. Cluster changes are deployed through Git and Flux.
+- VM 204 `hermes` on `proxmox2`: Debian 13 cloud image, 2 vCPU, 4 GiB RAM,
+  20 GiB `local-lvm`, starts on boot. Address `192.168.10.110` (Homelab VLAN),
+  reserved in UniFi. SSH as `hermes@` with the admin key from cloud-init.
+- Docker Compose in `/srv/hermes`: `compose.yaml`, `secrets.env` (root, `0600`)
+  and `data/`, mounted as `/opt/data` (configuration, credentials, sessions,
+  SQLite databases, memories, skills, workspace). Same image, environment and
+  health check as the old Deployment; the dashboard listens on `:9119`, the API
+  on loopback only.
+- `secrets.env` is generated from the SOPS Secrets `apps/hermes/secrets.yaml`
+  and `second-brain-mcp` (`PASTA_MCP_TOKEN`). They stay in this repository as
+  the source of truth; Flux still applies them but nothing in the cluster uses
+  `hermes-secrets`.
+- `hermes.orriborri.com` still goes through the `private` ingress
+  (`192.168.11.99`). The `hermes` Service has no selector; its EndpointSlice
+  points at the VM. cert-manager issues `hermes-tls` as before.
+- The Pasta MCP is a MetalLB LoadBalancer at `192.168.11.7:8000`, guarded by
+  its bearer token. Traffic is plain HTTP on the LAN.
+- The old `hermes-data` PVC is kept (prune disabled) as a rollback copy of the
+  state at the move. It is no longer updated.
 
-## Kubernetes inspection and GitOps management
+Lost in the move: in-cluster `kubectl` (ServiceAccount `hermes-observer`), the
+second-brain read mounts, and the prepared, never-enabled Bilder NAS overlay.
 
-Hermes uses the `hermes/hermes` ServiceAccount and `hermes-observer` ClusterRole.
-The role permits `get`, `list`, and `watch` on workloads, pod logs, nodes,
-namespaces, services, ingress, storage, metrics, events, and Flux resources.
-It does not grant Secret or ConfigMap reads, exec/attach/port-forward, workload
-writes, RBAC management, or node proxy access.
-
-The pod keeps automatic token mounting disabled. Only the main container mounts
-a kubelet-rotated token with a requested lifetime of one hour. A nonsecret
-kubeconfig at `/opt/data/home/.kube/config` uses `tokenFile`, the cluster CA, and
-`https://kubernetes.default.svc`. `kubectl` 1.36.2 is downloaded from the official
-release and verified against its pinned SHA-256 digest. Native file discovery
-works even when Hermes filters subprocess environment variables.
-
-The homelab repository is cloned once to `/opt/data/workspace/homelab`, which is
-the default working directory for new chats. Existing checkouts and uncommitted
-work are preserved on pod restarts. The clone uses the existing scoped GitHub
-credential helper and a local commit identity of `Hermes Agent <hermes@localhost>`.
-Read root `AGENTS.md` before making changes.
-
-For requested app creation or changes, Hermes should:
-
-1. Inspect the current cluster and the repository's existing workload examples.
-2. Fetch the repository's latest remote state without discarding local work.
-3. Edit manifests under `apps/<app>` and register the app's Flux definition in
-   both `clusters/homelab/apps/kustomization.yaml` and the active root entrypoint
-   `clusters/homelab/kustomization.yaml`. Follow the repository's SOPS patterns;
-   no decryption key or administrator kubeconfig is supplied to Hermes.
-4. Render changed workloads and the root entrypoint with `kubectl kustomize`.
-   Commit and push the requested changes, then observe Flux and pod readiness.
-
-Read-only Kubernetes RBAC constrains direct API calls. Repository write access
-is deployment authority: Flux applies the pushed manifests with its own
-permissions. To revoke access, remove the ClusterRoleBinding and GitHub token;
-restarting the pod alone does not revoke repository access.
-
-Useful checks from Hermes's terminal:
-
-```sh
-kubectl get pods -A
-kubectl get kustomizations -n flux-system
-kubectl logs -n hermes deployment/hermes --tail=20
-kubectl auth can-i get secrets -A        # no
-kubectl auth can-i patch deployments -A # no
-git -C /opt/data/workspace/homelab status --short
-```
+To change a secret: `sops apps/hermes/secrets.yaml`, regenerate
+`/srv/hermes/secrets.env` on the VM, then `sudo docker compose up -d` there.
 
 ## GitHub access
 
-The bundled `github` skill uses the GitHub CLI and `git`. The Hermes image does
-not include `gh`, so an init container installs GitHub CLI 2.103.3 from the
-official release package and verifies its SHA-256 digest before exposing it to
-the Hermes container. Git uses `gh auth git-credential`, which reads the same
-GitHub CLI credential store as `gh`.
+The image has no `gh`. The VM installs it from Debian and mounts
+`/usr/bin/gh` into the container. Hermes strips `GH_TOKEN` from terminal
+subprocesses, so `/opt/data/home/.config/gh` holds a native login made with
+`gh auth login --with-token` from the scoped token (owned by UID 10000, mode
+`0600`), and `GH_CONFIG_DIR` points there. Rerun that login after rotating the
+token. Verified 2026-12-08: `gh repo view orriborri/homelab` succeeds as UID
+10000 with `GH_TOKEN` unset.
 
-Hermes strips `GH_TOKEN` from terminal subprocesses. The init container therefore
-uses the scoped token with `gh auth login --with-token` to prepare a native
-credential and settings files in an ephemeral volume. Both are owned by UID
-10000 with mode `0600` and
-mounted read-only at `/opt/data/home/.config/gh`, the terminal tool's native
-GitHub configuration path. `GH_CONFIG_DIR` also points direct CLI calls there.
-This preserves Hermes's subprocess credential filtering. Reloader rebuilds
-the credential file when the SOPS Secret changes and the pod restarts.
-
-Verified on 2026-11-16: the agent's terminal initially reported no GitHub login
-even though direct container commands authenticated. Native CLI credentials in
-the tool home resolved the failure; the agent's terminal successfully returned
-`orriborri/homelab` from `gh repo view` without a second browser login.
-
-To let Hermes create branches, issues, and pull requests in this homelab repo,
-create a fine-grained personal access token for resource owner `orriborri`,
-limited to the `homelab` repository. Grant only these repository permissions:
-
-- Contents: Read and write (create branches and push commits)
-- Issues: Read and write
-- Pull requests: Read and write
-
-Metadata read access is granted automatically. Do not grant organization,
-administration, actions, or workflow permissions. Set an expiration and rotate
-the token as it expires.
-
-Add the token as `GH_TOKEN` in `apps/hermes/secrets.yaml` using SOPS, then let
-Flux reconcile the Secret. Stakater Reloader restarts the Deployment so Hermes
-gets the new environment value. The Deployment's `envFrom` loads the SOPS
-Secret; the example file is only a template. Do not put the token in chat or
-commit it unencrypted. Verify setup from Hermes with `gh auth status` and
-`gh repo view orriborri/homelab`.
-
-## Read-only NAS access (prepared, not enabled)
-
-`apps/hermes-bilder` is an opt-in overlay of the existing Hermes workload. It
-mounts the existing SMB share `//192.168.1.244/Bilder` at `/mnt/nas/Bilder`.
-Confirm that `Bilder` is the share name, rather than a directory inside another
-share, before enabling it. For a nested directory, set `source` to the share and
-`volumeAttributes.subDir` to the existing directory in `volume.yaml`.
-
-The static PV uses `Retain`; it does not provision NAS directories. Its 1 GiB
-capacity is binding metadata, not an allocation or quota. The CIFS mount, CSI
-volume, PVC mount, and container mount are read-only. Files are presented to
-Hermes's UID/GID 10000. The NAS password is passed only to the CSI driver, not
-loaded into Hermes's environment or mounted in the container.
-
-Prerequisites and activation:
-
-1. Create a dedicated NAS account with **Read only** permission on `Bilder` and
-   no access to other shares. Do not reuse the Synology CSI administrative account.
-2. Use `apps/hermes-bilder/smb-credentials.yaml.example` as the schema for a
-   SOPS-encrypted `apps/hermes-bilder/smb-credentials.yaml`. Follow
-   [the SOPS guide](sops.md), and add only the encrypted file to the overlay's
-   `resources`. Never commit the completed plaintext template.
-3. Publish the SMB CSI source, infrastructure manifests, and registrations.
-   Confirm the `csi-driver-smb` Flux Kustomization and HelmRelease are Ready and
-   the node plugin is ready on every node. The chart is pinned to 1.20.4 and
-   Windows support is disabled. Talos mount compatibility still needs live
-   verification; do not change node configuration speculatively.
-4. Change the existing `clusters/homelab/apps/hermes.yaml` path to
-   `./apps/hermes-bilder`, keeping its SOPS decryption settings, and add
-   `csi-driver-smb` to its `dependsOn`. Do not create a second Hermes Flux
-   Kustomization or register both workload directories in `apps/kustomization.yaml`.
-5. Render the overlay and cluster entrypoint locally, then publish the changes.
-   Verify PVC binding, Hermes readiness, and that UID 10000 can list/read files.
-   Confirm `/mnt/nas/Bilder` has `ro` mount flags. If checking rejection of a
-   write syscall, use an exclusive-create probe with a unique name and require
-   `EROFS`; never overwrite or delete an existing NAS file.
-
-The normal Hermes Flux path remains `./apps/hermes` until these prerequisites
-are met. The encrypted SMB Secret is registered in the overlay, but the overlay
-is not active.
-
-Live setup on 2026-11-16: the SMB HelmRelease and all three node plugins are Ready;
-the static Bilder PVC is Bound. A separate test pod's mount attempt returned
-`mount error(13): Permission denied`. Confirm the share name and the saved NAS
-account's password, SMB access, and read-only permission on Bilder before retrying.
-No NAS writes were attempted, and Hermes's deployment was not switched to the
-NAS overlay.
-
-Upstream: [SMB CSI driver 1.20.4 parameters](https://github.com/kubernetes-csi/csi-driver-smb/blob/v1.20.4/docs/driver-parameters.md).
+The token is a fine-grained PAT for resource owner `orriborri`, limited to the
+`homelab` repository, with Contents, Issues and Pull requests read/write. Do
+not grant organization, administration, actions or workflow permissions.
 
 ## Dashboard credentials
 
@@ -205,10 +84,9 @@ For Telegram later, add `TELEGRAM_BOT_TOKEN` and an explicit
 The real encrypted Secret is included in `apps/hermes/kustomization.yaml`; the
 sample file is not. Local Kustomize rendering preserves ciphertext and must not
 be applied directly to the cluster without decrypting the Secret. Flux decrypts
-it with `flux-system/sops-gpg`. The Deployment requires `hermes-secrets`.
+it with `flux-system/sops-gpg`.
 
-For later changes, use `sops apps/hermes/secrets.yaml`, let Flux reconcile, then
-restart the Deployment to load changed environment variables. Hermes also stores
+For later changes, follow the secret steps under [Deployment](#deployment). Hermes also stores
 credentials edited in its dashboard or CLI in `/opt/data/.env`; values in that
 file override the process environment. Avoid configuring the same key in both
 places, and remove an obsolete persisted override before rotating a SOPS key.
@@ -225,7 +103,7 @@ chat flow as well.
 Hermes has a built-in `openai-codex` provider. From the homelab workspace, run:
 
 ```sh
-kubectl --kubeconfig .talos-local/kubeconfig -n hermes exec -it deployment/hermes -- hermes model
+ssh -t hermes@192.168.10.110 sudo docker exec -it hermes-hermes-1 hermes model
 ```
 
 Choose **ChatGPT or Codex Subscription**, complete the browser/device-code
@@ -236,47 +114,28 @@ settings or the managed workspace permissions when using that flow.
 The installed release also supports an explicit headless OAuth login:
 
 ```sh
-kubectl --kubeconfig .talos-local/kubeconfig -n hermes exec -it deployment/hermes -- hermes auth add openai-codex --type oauth --no-browser
+ssh -t hermes@192.168.10.110 sudo docker exec -it hermes-hermes-1 hermes auth add openai-codex --type oauth --no-browser
 ```
 
 Then use `hermes model` to select the provider and model. The profile's
-credentials and model configuration remain on `/opt/data`, backed by the PVC.
+credentials and model configuration remain on `/opt/data`, on the VM disk.
 After signing in, send a short dashboard message to verify actual model access;
 successful login alone does not establish entitlement to every listed model.
 
 This selects Codex models for Hermes's own agent loop. Using Codex CLI/app-server
 as the coding runtime is a separate optional integration; it is not enabled here.
 
-The init container copies this configuration only when `/opt/data/config.yaml`
-does not exist. Thereafter the persistent copy is authoritative; ConfigMap updates
-roll the pod but do not overwrite settings. Use `hermes config` or the dashboard
-to change an existing installation. Do not delete the persistent configuration
-to apply a routine change.
-
-Validate locally:
-
-```sh
-kubectl kustomize apps/hermes > /tmp/hermes-rendered.yaml
-kubectl kustomize clusters/homelab > /tmp/homelab-rendered.yaml
-```
-
-For Flux takeover, publish the Hermes files and both cluster registrations.
-The root entrypoint currently lists apps individually; both it and
-`clusters/homelab/apps/kustomization.yaml` register Hermes. Ensure the
-`synology-csi` Flux Kustomization is registered and Ready first. The Hermes Flux
-definition is enabled; the initial direct deployment does not create it against
-a Git revision that lacks these files.
+`/opt/data/config.yaml` on the VM is authoritative. Use `hermes config` or the
+dashboard to change it. Do not delete it to apply a routine change.
 
 ## Access and verify
 
 ```sh
-kubectl --kubeconfig .talos-local/kubeconfig -n hermes get pods,pvc,service
-kubectl --kubeconfig .talos-local/kubeconfig -n hermes port-forward service/hermes 9119:9119 --address=127.0.0.1
+ssh hermes@192.168.10.110 sudo docker compose -f /srv/hermes/compose.yaml ps
 ```
 
 Open <https://hermes.orriborri.com> and sign in with the saved dashboard
-credentials. The port-forward command above is an optional local fallback;
-keep it bound to localhost. To check the login gate through the private ingress:
+credentials. `http://192.168.10.110:9119` also works on the LAN, behind the same login. To check the login gate through the private ingress:
 
 ```sh
 curl --fail --silent https://hermes.orriborri.com/api/status |
@@ -288,23 +147,22 @@ checks the dashboard's `/api/status`. These prove the services are listening,
 not that a provider key works. Send a short chat message after setup and verify
 the chosen provider responds. For Telegram, verify your own account can chat and
 an account outside the allowlist cannot. After a pod restart, confirm the
-configuration and a test memory survive on the PVC.
+configuration and a test memory survive a container restart.
 
-Use `kubectl -n hermes exec -it deployment/hermes -- hermes setup` if interactive
+Use `ssh -t hermes@192.168.10.110 sudo docker exec -it hermes-hermes-1 hermes setup` if interactive
 setup is needed. The image's `hermes` shim drops the command to the runtime user.
 
 ### Reverse proxy settings
 
 `dashboard.public_url` is `https://hermes.orriborri.com`. The existing persistent
 configuration was updated without replacing other settings; its previous copy
-is `/opt/data/config.before-hermes-hostname.yaml` on the PVC.
+is `/opt/data/config.before-hermes-hostname.yaml`.
 
-`dashboard.trusted_proxies` contains only the private ingress controller's
-current pod IP, `10.244.1.33`. This lets Hermes recognize HTTPS and set Secure
-session cookies. If that controller is replaced with a different pod IP, update
-the exact address in `apps/hermes/config.yaml` and the persistent Hermes config,
-then restart Hermes. Do not broaden this to all pod addresses just to avoid
-maintaining the exact peer list.
+`dashboard.trusted_proxies` lists the three Talos node addresses
+(`192.168.10.21` to `.23`): traffic from the ingress controller to the VM leaves
+the cluster masqueraded to its node's address. This lets Hermes recognize HTTPS
+and set Secure session cookies. Update the list if nodes change. The config
+before the move is `/opt/data/config.before-vm.yaml`.
 
 ### Initial live verification (2026-11-10)
 
@@ -338,9 +196,8 @@ maintaining the exact peer list.
 ## State and recovery
 
 Back up the complete Hermes data volume before image upgrades or configuration
-migrations. For a consistent file backup, stop the Deployment first so SQLite
-and its sidecars are captured together. Synology `Retain` preserves a released
-volume but is not a backup. Reverting the image does not reverse data migrations.
+migrations. For a consistent file backup, stop the container first so SQLite
+and its sidecars are captured together. The VM disk is on `local-lvm` without replication. Reverting the image does not reverse data migrations.
 
 ## Upstream references
 

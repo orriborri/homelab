@@ -2,7 +2,12 @@ apiVersion: v1
 kind: Service
 metadata:
   name: pasta-mcp
+  annotations:
+    # Reached by the Hermes VM (192.168.10.110); the bearer token gates access.
+    external-dns.alpha.kubernetes.io/exclude: "true"
+    metallb.universe.tf/loadBalancerIPs: 192.168.11.7
 spec:
+  type: LoadBalancer
   selector:
     app: pasta
   ports:

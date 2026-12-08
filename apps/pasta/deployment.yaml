@@ -97,6 +97,8 @@ spec:
             - --allowed-host
             - pasta-mcp.hermes.svc.cluster.local:8000
             - --allowed-host
+            - 192.168.11.7:8000
+            - --allowed-host
             - 127.0.0.1:8000
             - --no-pass-environment
             - --env

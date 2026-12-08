@@ -1,12 +1,26 @@
+# No selector: the private ingress forwards to the Hermes VM.
 apiVersion: v1
 kind: Service
 metadata:
   name: hermes
 spec:
   type: ClusterIP
-  selector:
-    app: hermes
   ports:
     - name: dashboard
       port: 9119
-      targetPort: dashboard
+      targetPort: 9119
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: hermes-vm
+  labels:
+    kubernetes.io/service-name: hermes
+addressType: IPv4
+ports:
+  - name: dashboard
+    port: 9119
+    protocol: TCP
+endpoints:
+  - addresses:
+      - 192.168.10.110
