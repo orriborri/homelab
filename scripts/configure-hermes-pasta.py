@@ -20,7 +20,7 @@ original_text = path.read_text()
 original = path.stat()
 config = yaml.safe_load(original_text)
 entry = {
-    'url': 'http://pasta-mcp.hermes.svc.cluster.local:8000/mcp/',
+    'url': 'http://192.168.11.7:8000/mcp/',
     'headers': {'Authorization': 'Bearer ${PASTA_MCP_TOKEN}'},
     'connect_timeout': 10,
     'timeout': 60,
