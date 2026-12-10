@@ -1,4 +1,4 @@
-FROM node:26-alpine@sha256:469b7af34ee71964fd8bcf403bde015ef30415eda968e1f64ae6038c39a66c28
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e
 WORKDIR /app
 RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
 COPY package.json ./
