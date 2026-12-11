@@ -140,8 +140,8 @@ spec:
             - {name: media, mountPath: /media/frigate}
             - {name: shm, mountPath: /dev/shm}
           resources:
-            requests: {cpu: 250m, memory: 1Gi}
-            limits: {cpu: 3000m, memory: 3Gi}
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {cpu: 3000m, memory: 4Gi}
           readinessProbe:
             httpGet: {path: /api/version, port: 5000}
             initialDelaySeconds: 30
