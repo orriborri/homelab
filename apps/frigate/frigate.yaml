@@ -30,6 +30,18 @@ data:
           width: 1280
           height: 720
           fps: 3 # birds at a feeder sit still enough; 5 kept the CPU detector busy on night noise
+        motion:
+          # Only motion on and around the feeder counts; sky, trees and bushes swaying or snow falling kept the detector busy.
+          # Box left unmasked (x 0.11-0.79, y 0.10-0.72) matches the 3x-zoomed phone framing of 2026-12-12; redraw if the camera moves.
+          mask:
+            sky_trees:
+              coordinates: "0.000,0.000,1.000,0.000,1.000,0.100,0.000,0.100"
+            bushes_below:
+              coordinates: "0.000,0.720,1.000,0.720,1.000,1.000,0.000,1.000"
+            left_strip:
+              coordinates: "0.000,0.100,0.110,0.100,0.110,0.720,0.000,0.720"
+            right_strip:
+              coordinates: "0.790,0.100,1.000,0.100,1.000,0.720,0.790,0.720"
         snapshots:
           enabled: true
           retain:
@@ -141,7 +153,7 @@ spec:
             - {name: shm, mountPath: /dev/shm}
           resources:
             requests: {cpu: 250m, memory: 1536Mi}
-            limits: {cpu: 3000m, memory: 4Gi}
+            limits: {cpu: 1500m, memory: 4Gi} # leave worker-1's 2 vCPUs some room for ingress and MQTT
           readinessProbe:
             httpGet: {path: /api/version, port: 5000}
             initialDelaySeconds: 30
