@@ -14,3 +14,10 @@ spec:
         kind: HelmRepository
         name: emberstack
         namespace: flux-system
+  values:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
