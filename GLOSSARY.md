@@ -26,21 +26,33 @@ Category membership and publication permission are separate decisions.
 
 ### Bird feeder
 
+**Detection**:
+Something the camera reported as a bird at the feeder. It becomes a visit unless it is rejected.
+_Avoid_: Event, sighting, alert
+
 **Visit**:
 One bird present at the feeder, from arrival until it leaves. Simultaneous birds are separate visits; a returning bird starts a new visit.
-_Avoid_: Detection, event, sighting
+_Avoid_: Event, sighting
+
+**Rejected detection**:
+A detection that turned out not to be a bird, such as snow, a leaf or a squirrel. It is kept but never counted as a visit.
+_Avoid_: False visit, false positive
 
 **Crop**:
-The picture of the bird in one visit, cut out of the camera frame.
+The picture of the bird in one detection, cut out of the camera frame.
 _Avoid_: Snapshot, thumbnail, image
 
 **Identification**:
-The species assigned to a visit, together with who or what assigned it and when.
+The answer given about a detection: a species, unidentifiable, or not a bird, together with who gave it and when. The latest answer wins.
 _Avoid_: Classification, label, sub-label
 
 **Unknown visit**:
-A visit that has no identification yet. It still counts as a visit.
+A visit that nobody has identified yet. It still counts as a visit.
 _Avoid_: Unclassified bird, miss
+
+**Unidentifiable visit**:
+A visit whose bird was looked at but whose species cannot be told. It counts as a visit and waits for no one.
+_Avoid_: Unknown species, unclear
 
 **Manual identification**:
 An identification made by a person.
