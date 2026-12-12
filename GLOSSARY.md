@@ -30,10 +30,18 @@ Category membership and publication permission are separate decisions.
 One bird present at the feeder, from arrival until it leaves. Simultaneous birds are separate visits; a returning bird starts a new visit.
 _Avoid_: Detection, event, sighting
 
+**Crop**:
+The picture of the bird in one visit, cut out of the camera frame.
+_Avoid_: Snapshot, thumbnail, image
+
+**Identification**:
+The species assigned to a visit, together with who or what assigned it and when.
+_Avoid_: Classification, label, sub-label
+
 **Unknown visit**:
-A visit whose species was not identified with enough confidence. It still counts as a visit.
+A visit that has no identification yet. It still counts as a visit.
 _Avoid_: Unclassified bird, miss
 
 **Manual identification**:
-A species assigned by hand to an unknown visit after the fact.
+An identification made by a person.
 _Avoid_: Correction, relabel
