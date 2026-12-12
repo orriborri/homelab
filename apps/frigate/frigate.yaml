@@ -32,16 +32,16 @@ data:
           fps: 3 # birds at a feeder sit still enough; 5 kept the CPU detector busy on night noise
         motion:
           # Only motion on and around the feeder counts; sky, trees and bushes swaying or snow falling kept the detector busy.
-          # Box left unmasked (x 0.11-0.79, y 0.10-0.72) matches the 3x-zoomed phone framing of 2026-12-12; redraw if the camera moves.
+          # Box left unmasked (x 141-1011, y 72-518 px of 1280x720; pixel coords, this version rejects relative ones) matches the 3x-zoomed phone framing of 2026-12-12; redraw if the camera moves.
           mask:
             sky_trees:
-              coordinates: "0.000,0.000,1.000,0.000,1.000,0.100,0.000,0.100"
+              coordinates: "0,0,1280,0,1280,72,0,72"
             bushes_below:
-              coordinates: "0.000,0.720,1.000,0.720,1.000,1.000,0.000,1.000"
+              coordinates: "0,518,1280,518,1280,720,0,720"
             left_strip:
-              coordinates: "0.000,0.100,0.110,0.100,0.110,0.720,0.000,0.720"
+              coordinates: "0,72,141,72,141,518,0,518"
             right_strip:
-              coordinates: "0.790,0.100,1.000,0.100,1.000,0.720,0.790,0.720"
+              coordinates: "1011,72,1280,72,1280,518,1011,518"
         snapshots:
           enabled: true
           retain:
