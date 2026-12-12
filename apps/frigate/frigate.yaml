@@ -31,6 +31,7 @@ data:
           height: 720
           fps: 3 # birds at a feeder sit still enough; 5 kept the CPU detector busy on night noise
         motion:
+          contour_area: 25 # default 10; snowflakes are ~1 px on the 100 px-high motion frame, a tit ~80 px
           # Only motion on and around the feeder counts; sky, trees and bushes swaying or snow falling kept the detector busy.
           # Box left unmasked (x 141-1011, y 72-518 px of 1280x720; pixel coords, this version rejects relative ones) matches the 3x-zoomed phone framing of 2026-12-12; redraw if the camera moves.
           mask:
