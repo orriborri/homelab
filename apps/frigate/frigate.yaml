@@ -14,10 +14,10 @@ data:
       cpu:
         type: cpu
         num_threads: 2
+    # Species are identified by hand, not by Frigate's (North-America-biased) classifier.
     classification:
       bird:
-        enabled: true # adds the species as the sub_label of each "bird" object
-        threshold: 0.7
+        enabled: false
     objects:
       track: [bird]
     cameras:
@@ -45,6 +45,9 @@ data:
               coordinates: "1011,72,1280,72,1280,518,1011,518"
         snapshots:
           enabled: true
+          crop: true # store the bird, not the whole frame
+          bounding_box: false
+          quality: 95
           retain:
             default: 30
         record:
