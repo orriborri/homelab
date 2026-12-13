@@ -39,10 +39,10 @@ spec:
             - name: http
               containerPort: 4040
           readinessProbe:
-            httpGet: {path: /api/ping, port: http}
+            httpGet: {path: /api/health, port: http}
             timeoutSeconds: 5
           livenessProbe:
-            httpGet: {path: /api/ping, port: http}
+            httpGet: {path: /api/health, port: http}
             initialDelaySeconds: 60
             periodSeconds: 30
             timeoutSeconds: 5
