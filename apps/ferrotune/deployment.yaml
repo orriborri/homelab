@@ -16,6 +16,8 @@ spec:
       labels:
         app: ferrotune
     spec:
+      # The Service is named ferrotune, so its injected FERROTUNE_PORT=tcp://... would override the app's port.
+      enableServiceLinks: false
       containers:
         - name: ferrotune
           image: ghcr.io/orriborri/ferrotune:sha-2de07ca@sha256:251dae9631edc890858544b8ac68a7779879fd255fc5fda592828e589f1371f7
