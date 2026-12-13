@@ -40,3 +40,5 @@ resources:
   - apps/sump-it.yaml
   - apps/baby-monitor.yaml
   - apps/babybuddy.yaml
+  - apps/jellyfin.yaml
+  - apps/ferrotune.yaml

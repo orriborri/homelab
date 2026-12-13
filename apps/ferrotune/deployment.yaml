@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ferrotune
+  namespace: default
+spec:
+  replicas: 1
+  # One poller downloads podcasts; never run two pods against the same library.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ferrotune
+  template:
+    metadata:
+      labels:
+        app: ferrotune
+    spec:
+      containers:
+        - name: ferrotune
+          image: ghcr.io/orriborri/ferrotune:sha-2de07ca@sha256:251dae9631edc890858544b8ac68a7779879fd255fc5fda592828e589f1371f7
+          env:
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ferrotune-postgres
+                  key: password
+            - name: FERROTUNE_DATABASE_URL
+              value: postgres://ferrotune:$(PG_PASSWORD)@shared-postgres-rw.default.svc:5432/ferrotune?sslmode=verify-full&sslrootcert=/etc/postgres-ca/ca.crt
+            - name: FERROTUNE_TRANSCODE_CACHE_MAX_MB
+              value: "2048"
+            - name: FERROTUNE_ANALYSIS_CONCURRENCY
+              value: "2"
+            - name: TZ
+              value: Europe/Helsinki
+          ports:
+            - name: http
+              containerPort: 4040
+          readinessProbe:
+            httpGet: {path: /api/ping, port: http}
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /api/ping, port: http}
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: '2', memory: 1Gi}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: podcasts
+              mountPath: /podcasts
+            - name: postgres-ca
+              mountPath: /etc/postgres-ca
+              readOnly: true
+      volumes:
+        # Only caches live here; the database is on shared-postgres.
+        - name: data
+          emptyDir:
+            sizeLimit: 4Gi
+        - name: podcasts
+          persistentVolumeClaim:
+            claimName: ferrotune-podcasts
+        - name: postgres-ca
+          secret:
+            secretName: shared-postgres-ca
+            items:
+              - key: ca.crt
+                path: ca.crt

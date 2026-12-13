@@ -5,26 +5,13 @@ metadata:
   name: jellyfin-config
   namespace: default
 spec:
-  storageClassName: homelab-nfs
+  # Jellyfin keeps its library in SQLite, which needs block storage, not NFS.
+  storageClassName: syno-storage
   accessModes:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 5Gi
-
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: jellyfin-media
-  namespace: default
-spec:
-  storageClassName: homelab-nfs
-  accessModes:
-    - ReadWriteMany
-  resources:
-    requests:
-      storage: 100Gi
+      storage: 10Gi
 
 ---
 apiVersion: v1
@@ -98,10 +85,8 @@ spec:
           volumeMounts:
             - name: jellyfin-config
               mountPath: /config
-            - name: jellyfin-media
+            - name: videos
               mountPath: /media
-            - name: existing-media
-              mountPath: /existing-media
               readOnly: true
           resources:
             requests:
@@ -126,10 +111,7 @@ spec:
         - name: jellyfin-config
           persistentVolumeClaim:
             claimName: jellyfin-config
-        - name: jellyfin-media
-          persistentVolumeClaim:
-            claimName: jellyfin-media
-        - name: existing-media
+        - name: videos
           nfs:
             server: 192.168.1.244
             path: /volume2/Media

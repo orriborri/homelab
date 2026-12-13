@@ -2,3 +2,4 @@
 kubernetes.default
 observability-loki-gateway.observability
 observability-metrics-prometheus.observability
+shared-postgres-rw.default
