@@ -1,88 +1,272 @@
-//! Writes one InfluxDB point per finished Frigate bird event: species + camera + time.
-use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
-use serde_json::Value;
-use std::{env, time::Duration};
+//! Bird service: copies every bird Frigate crops onto the NAS (crop + JSON), serves a page to
+//! identify them by hand, and mirrors visits into InfluxDB. See docs/adr/0002 and map #625.
+mod names;
+mod store;
+mod web;
 
-/// InfluxDB line-protocol point for a finished bird event, or None for anything else.
-/// shortcut: no dedup on event id; a repeated "end" would write a second point, upgrade if seen.
-fn line_for_ended_bird(payload: &[u8]) -> Option<String> {
-    let v: Value = serde_json::from_slice(payload).ok()?;
-    let a = &v["after"];
-    if v["type"] != "end" || a["label"] != "bird" {
-        return None;
-    }
-    // Frigate sends sub_label as a string or as [name, score].
-    let sub = &a["sub_label"];
-    let species = sub.as_str().or_else(|| sub[0].as_str()).unwrap_or("unknown");
-    let score = sub[1].as_f64().unwrap_or(0.0);
-    let esc = |s: &str| s.replace(',', "\\,").replace(' ', "\\ ").replace('=', "\\=");
-    let ts_ns = a["end_time"].as_f64().map(|t| (t * 1e9) as i64);
-    Some(format!(
-        "bird_visit,species={},camera={} score={score},event_id=\"{}\"{}",
-        esc(species),
-        esc(a["camera"].as_str().unwrap_or("unknown")),
-        a["id"].as_str().unwrap_or("").replace('"', ""),
-        ts_ns.map(|t| format!(" {t}")).unwrap_or_default(),
-    ))
+use chrono::{DateTime, TimeZone, Utc};
+use serde::Deserialize;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use store::{Index, Visit};
+use tokio::sync::Mutex;
+
+pub struct Config {
+    frigate: String,
+    data: PathBuf,
+    influx: String,
+    influx_org: String,
+    influx_bucket: String,
+    influx_token: String,
 }
 
-fn write_influx(line: String) {
-    let url = env::var("INFLUX_URL").unwrap_or_else(|_| "http://influxdb.influxdb.svc.cluster.local:8086".into());
-    let res = ureq::post(&format!("{url}/api/v2/write"))
-        .query("org", &env::var("INFLUX_ORG").unwrap_or_else(|_| "homelab".into()))
-        .query("bucket", &env::var("INFLUX_BUCKET").unwrap_or_else(|_| "birds".into()))
-        .query("precision", "ns")
-        .set("Authorization", &format!("Token {}", env::var("INFLUX_TOKEN").unwrap_or_default()))
-        .send_string(&line);
-    if let Err(e) = res {
-        eprintln!("influx: {e}");
-    }
+pub struct State {
+    pub index: Index,
+    pub nas_ok: bool,
+    pub names: Option<names::Names>,
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub http: reqwest::Client,
+    pub state: Mutex<State>,
+}
+
+pub type Shared = Arc<App>;
+
+fn env(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.into())
 }
 
 #[tokio::main]
-async fn main() {
-    let host = env::var("MQTT_HOST").unwrap_or_else(|_| "mqtt.default.svc.cluster.local".into());
-    let mut opts = MqttOptions::new("bird-counter", host, 1883);
-    opts.set_keep_alive(Duration::from_secs(30));
-    if let (Ok(u), Ok(p)) = (env::var("MQTT_USER"), env::var("MQTT_PASSWORD")) {
-        opts.set_credentials(u, p);
-    }
-    let (client, mut eventloop) = AsyncClient::new(opts, 32);
+async fn main() -> anyhow::Result<()> {
+    let cfg = Config {
+        frigate: env("FRIGATE_URL", "http://frigate.default.svc.cluster.local"),
+        data: env("DATA_DIR", "/data").into(),
+        influx: env("INFLUX_URL", "http://influxdb.influxdb.svc.cluster.local:8086"),
+        influx_org: env("INFLUX_ORG", "homelab"),
+        influx_bucket: env("INFLUX_BUCKET", "birds"),
+        influx_token: env("INFLUX_TOKEN", ""),
+    };
+    let data = cfg.data.clone();
+    let (index, nas_ok) = match nas(move || store::load(&data)).await {
+        Ok(i) => (i, true),
+        Err(e) => {
+            eprintln!("NAS not readable at start: {e}");
+            (Index::new(), false)
+        }
+    };
+    println!("loaded {} visits", index.len());
+    let app: Shared = Arc::new(App {
+        cfg,
+        http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
+        state: Mutex::new(State { index, nas_ok, names: None }),
+    });
 
+    // InfluxDB is derived data: rewrite every stored visit at start (same series + time overwrite).
+    let all: Vec<Visit> = app.state.lock().await.index.values().cloned().collect();
+    if let Err(e) = influx_write(&app, &all).await {
+        eprintln!("influx rebuild: {e}");
+    }
+
+    tokio::spawn(sync_loop(app.clone()));
+    tokio::spawn(names_loop(app.clone()));
+    let listener = tokio::net::TcpListener::bind(env("LISTEN", "0.0.0.0:8080")).await?;
+    axum::serve(listener, web::router(app)).await?;
+    Ok(())
+}
+
+/// Runs a blocking NAS operation with a deadline, so a stuck NFS mount can't hang the service.
+pub async fn nas<T: Send + 'static>(f: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
+    tokio::time::timeout(Duration::from_secs(30), tokio::task::spawn_blocking(f))
+        .await
+        .map_err(|_| anyhow::anyhow!("NAS timed out"))??
+}
+
+async fn names_loop(app: Shared) {
     loop {
-        match eventloop.poll().await {
-            Ok(Event::Incoming(Packet::ConnAck(_))) => {
-                client.subscribe("frigate/events", QoS::AtLeastOnce).await.unwrap();
+        match names::fetch(&app.http).await {
+            Ok(n) => {
+                println!("species list: {} names", n.len());
+                app.state.lock().await.names = Some(n);
+                tokio::time::sleep(Duration::from_secs(7 * 24 * 3600)).await;
             }
-            Ok(Event::Incoming(Packet::Publish(p))) => {
-                if let Some(line) = line_for_ended_bird(&p.payload) {
-                    let _ = tokio::task::spawn_blocking(move || write_influx(line)).await;
-                }
-            }
-            Ok(_) => {}
             Err(e) => {
-                eprintln!("mqtt: {e}");
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                eprintln!("species list: {e}");
+                tokio::time::sleep(Duration::from_secs(3600)).await;
             }
         }
     }
 }
 
+#[derive(Deserialize)]
+struct FrigateEvent {
+    id: String,
+    camera: String,
+    start_time: f64,
+    end_time: Option<f64>,
+    data: Option<FrigateData>,
+}
+
+#[derive(Deserialize)]
+struct FrigateData {
+    #[serde(rename = "box")]
+    bbox: Option<Vec<f64>>,
+    top_score: Option<f64>,
+}
+
+fn ts(secs: f64) -> DateTime<Utc> {
+    Utc.timestamp_nanos((secs * 1e9) as i64)
+}
+
+/// Polls Frigate for finished bird events and stores any the NAS doesn't have yet. Polling
+/// (not MQTT) means restarts and NAS outages just catch up from Frigate's 30-day snapshots.
+async fn sync_loop(app: Shared) {
+    loop {
+        if let Err(e) = sync_once(&app).await {
+            eprintln!("sync: {e}");
+            app.state.lock().await.nas_ok = false;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn sync_once(app: &Shared) -> anyhow::Result<()> {
+    let after = {
+        let st = app.state.lock().await;
+        // 1 h overlap catches birds that arrived earlier but left later than the newest stored one.
+        st.index.values().map(|v| v.arrival.timestamp() - 3600).max().unwrap_or(Utc::now().timestamp() - 30 * 24 * 3600)
+    };
+    // Frigate returns the newest events first, at most `limit` per call: page backwards until done.
+    let (mut events, mut before) = (Vec::<FrigateEvent>::new(), Utc::now().timestamp() + 60);
+    loop {
+        let page: Vec<FrigateEvent> = app
+            .http
+            .get(format!("{}/api/events", app.cfg.frigate))
+            .query(&[("labels", "bird"), ("in_progress", "0"), ("has_snapshot", "1"), ("limit", "500")])
+            .query(&[("after", after), ("before", before)])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let full = page.len() == 500;
+        // +1 s: events sharing the boundary second are fetched again and skipped as already stored
+        before = page.iter().map(|e| e.start_time as i64 + 1).min().unwrap_or(before);
+        events.extend(page);
+        if !full {
+            break;
+        }
+    }
+    for ev in events {
+        if app.state.lock().await.index.contains_key(&ev.id) {
+            continue;
+        }
+        let crop = app
+            .http
+            .get(format!("{}/api/events/{}/snapshot.jpg", app.cfg.frigate, ev.id))
+            .query(&[("crop", "1"), ("bbox", "0")])
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        let data = ev.data.unwrap_or(FrigateData { bbox: None, top_score: None });
+        let visit = Visit {
+            id: ev.id,
+            camera: ev.camera,
+            arrival: ts(ev.start_time),
+            departure: ev.end_time.map(ts),
+            score: data.top_score,
+            bbox: data.bbox,
+            identification: None,
+            history: vec![],
+        };
+        let (dir, v) = (app.cfg.data.clone(), visit.clone());
+        nas(move || store::save(&dir, &v, Some(&crop))).await?;
+        if let Err(e) = influx_write(app, std::slice::from_ref(&visit)).await {
+            eprintln!("influx: {e}");
+        }
+        app.state.lock().await.index.insert(visit.id.clone(), visit);
+    }
+    app.state.lock().await.nas_ok = true;
+    Ok(())
+}
+
+fn esc_tag(s: &str) -> String {
+    s.replace(',', "\\,").replace(' ', "\\ ").replace('=', "\\=")
+}
+
+fn esc_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// `visit,camera=<c> species="<fi>",visit_id="<id>" <arrival ns>`; None for rejected detections.
+pub fn line(v: &Visit) -> Option<String> {
+    let species = v.species_field()?;
+    Some(format!(
+        "visit,camera={} species=\"{}\",visit_id=\"{}\" {}",
+        esc_tag(&v.camera),
+        esc_str(&species),
+        esc_str(&v.id),
+        v.arrival.timestamp_nanos_opt()?
+    ))
+}
+
+pub async fn influx_write(app: &App, visits: &[Visit]) -> anyhow::Result<()> {
+    let lines: Vec<String> = visits.iter().filter_map(line).collect();
+    for chunk in lines.chunks(5000) {
+        app.http
+            .post(format!("{}/api/v2/write", app.cfg.influx))
+            .query(&[("org", app.cfg.influx_org.as_str()), ("bucket", &app.cfg.influx_bucket), ("precision", "ns")])
+            .header("Authorization", format!("Token {}", app.cfg.influx_token))
+            .body(chunk.join("\n"))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    Ok(())
+}
+
+/// Removes a rejected detection's point (same camera, exactly its arrival time).
+pub async fn influx_delete(app: &App, v: &Visit) -> anyhow::Result<()> {
+    let start = v.arrival;
+    let stop = start + chrono::Duration::nanoseconds(1);
+    app.http
+        .post(format!("{}/api/v2/delete", app.cfg.influx))
+        .query(&[("org", &app.cfg.influx_org), ("bucket", &app.cfg.influx_bucket)])
+        .header("Authorization", format!("Token {}", app.cfg.influx_token))
+        .json(&serde_json::json!({
+            "start": start.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            "stop": stop.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+            "predicate": format!("_measurement=\"visit\" AND camera=\"{}\"", v.camera),
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use store::Answer;
 
     #[test]
-    fn writes_only_ended_birds() {
-        let ev = |t: &str, l: &str, s: &str| {
-            format!(r#"{{"type":"{t}","after":{{"id":"e1","camera":"feeder","end_time":1700000000.5,"label":"{l}","sub_label":{s}}}}}"#)
+    fn line_protocol_per_answer() {
+        let mut v = Visit {
+            id: "1.5-ab".into(),
+            camera: "feeder".into(),
+            arrival: ts(1700000000.5),
+            departure: None,
+            score: None,
+            bbox: None,
+            identification: None,
+            history: vec![],
         };
-        assert_eq!(
-            line_for_ended_bird(ev("end", "bird", r#"["Great tit",0.9]"#).as_bytes()).unwrap(),
-            r#"bird_visit,species=Great\ tit,camera=feeder score=0.9,event_id="e1" 1700000000500000000"#
-        );
-        assert!(line_for_ended_bird(ev("end", "bird", "null").as_bytes()).unwrap().contains("species=unknown"));
-        assert!(line_for_ended_bird(ev("update", "bird", "null").as_bytes()).is_none());
-        assert!(line_for_ended_bird(ev("end", "cat", "null").as_bytes()).is_none());
+        assert_eq!(line(&v).unwrap(), r#"visit,camera=feeder species="tuntematon",visit_id="1.5-ab" 1700000000500000000"#);
+        v.identify(Answer::Species { finnish: "talitiainen".into(), scientific: None }, Utc::now());
+        assert!(line(&v).unwrap().contains(r#"species="talitiainen""#));
+        v.identify(Answer::NotABird, Utc::now());
+        assert_eq!(line(&v), None);
     }
 }
