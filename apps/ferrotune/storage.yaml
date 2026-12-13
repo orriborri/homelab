@@ -1,0 +1,13 @@
+# The Podcast Library: Downloaded Episodes, shared with nothing else.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ferrotune-podcasts
+  namespace: default
+spec:
+  storageClassName: homelab-nfs
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 200Gi

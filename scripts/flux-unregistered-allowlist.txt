@@ -9,7 +9,6 @@ apps/homectl.yaml
 apps/hue-mqtt.yaml
 apps/influxdb.yaml
 apps/ingress-proxy.yaml
-apps/jellyfin.yaml
 apps/kavita.yaml
 apps/kia-poller.yaml
 apps/kitchenowl.yaml
