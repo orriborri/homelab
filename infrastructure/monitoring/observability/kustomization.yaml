@@ -9,6 +9,7 @@ resources:
   - influxdb-datasource.yaml
   - rtl433-datasource.yaml
   - bluetooth-datasource.yaml
+  - birds-datasource.yaml
 configMapGenerator:
   - name: rtl433-dashboard
     files:
@@ -19,6 +20,12 @@ configMapGenerator:
   - name: bluetooth-dashboard
     files:
       - dashboards/bluetooth.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+  - name: birds-dashboard
+    files:
+      - dashboards/birds.json
     options:
       labels:
         grafana_dashboard: "1"

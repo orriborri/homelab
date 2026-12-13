@@ -1,0 +1,609 @@
+{
+ "uid": "birds",
+ "title": "Lintulauta",
+ "tags": [
+  "birds"
+ ],
+ "timezone": "Europe/Helsinki",
+ "schemaVersion": 39,
+ "editable": true,
+ "time": {
+  "from": "now-14d",
+  "to": "now"
+ },
+ "refresh": "5m",
+ "panels": [
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "Käyntejä tänään",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\") |> range(start: today()) |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\") |> group() |> count()"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "decimals": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 2,
+   "type": "stat",
+   "title": "Lajeja tänään",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 6,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\") |> range(start: today()) |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> filter(fn: (r) => r._value != \"tuntematon\" and r._value != \"ei tunnistettava\")\n  |> group() |> distinct() |> count()"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "decimals": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 3,
+   "type": "stat",
+   "title": "Odottaa tunnistusta",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\") |> range(start: -365d) |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\" and r._value == \"tuntematon\") |> group() |> count()"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "decimals": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#b26b00"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 4,
+   "type": "stat",
+   "title": "Ei tunnistettavissa (valittu aika)",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 18,
+    "y": 0,
+    "w": 6,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> filter(fn: (r) => r._value != \"tuntematon\")\n  |> map(fn: (r) => ({r with _value: if r._value == \"ei tunnistettava\" then 100.0 else 0.0}))\n  |> group() |> mean()"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "decimals": 0,
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "text"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "textMode": "value",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    }
+   }
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Tunnistetut käynnit päivittäin",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 16,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> filter(fn: (r) => r._value != \"tuntematon\" and r._value != \"ei tunnistettava\")\n  |> map(fn: (r) => ({_time: r._time, species: r._value, _value: 1, _field: \"käynnit\"}))\n  |> group(columns: [\"species\"])\n  |> aggregateWindow(every: 1d, fn: sum, createEmpty: false)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "displayName": "${__field.labels.species}",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#b4b4b0"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 100,
+      "lineWidth": 0,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      },
+      "barAlignment": 0,
+      "axisSoftMin": 0
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "^talitiainen$"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#257de0"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "^sinitiainen$"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#f47230"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "^punatulkku$"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#00b894"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "^viherpeippo$"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#f2a600"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "^käpytikka$"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#ee7fac"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "showLegend": true,
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   }
+  },
+  {
+   "id": 6,
+   "type": "table",
+   "title": "Lajit (valittu aika)",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 4,
+    "w": 8,
+    "h": 10
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> filter(fn: (r) => r._value != \"tuntematon\" and r._value != \"ei tunnistettava\")\n  |> group(columns: [\"_value\"])\n  |> reduce(identity: {n: 0, last: time(v: 0)}, fn: (r, accumulator) => ({n: accumulator.n + 1, last: if r._time > accumulator.last then r._time else accumulator.last}))\n  |> group()\n  |> sort(columns: [\"n\"], desc: true)\n  |> rename(columns: {_value: \"Laji\", n: \"Käyntejä\", last: \"Viimeksi\"})"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Viimeksi"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "dateTimeAsLocalNoDateIfToday"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true
+   }
+  },
+  {
+   "id": 7,
+   "type": "table",
+   "title": "Käynnit tunneittain (kaikki käynnit)",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 14,
+    "w": 24,
+    "h": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> map(fn: (r) => ({_time: r._time, Päivä: date.truncate(t: r._time, unit: 1d), hour: \"klo \" + (if date.hour(t: r._time) < 10 then \"0\" else \"\") + string(v: date.hour(t: r._time)), _value: 1}))\n  |> group(columns: [\"Päivä\", \"hour\"]) |> sum() |> group()\n  |> pivot(rowKey: [\"Päivä\"], columnKey: [\"hour\"], valueColumn: \"_value\")\n  |> sort(columns: [\"Päivä\"], desc: true)"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "indexByName": {
+       "Päivä": 0,
+       "klo 06": 6,
+       "klo 07": 7,
+       "klo 08": 8,
+       "klo 09": 9,
+       "klo 10": 10,
+       "klo 11": 11,
+       "klo 12": 12,
+       "klo 13": 13,
+       "klo 14": 14,
+       "klo 15": 15,
+       "klo 16": 16,
+       "klo 17": 17,
+       "klo 18": 18,
+       "klo 19": 19
+      }
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "",
+     "custom": {
+      "cellOptions": {
+       "type": "color-background",
+       "mode": "gradient"
+      },
+      "align": "center"
+     },
+     "color": {
+      "mode": "continuous-blues"
+     },
+     "min": 0
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Päivä"
+      },
+      "properties": [
+       {
+        "id": "unit",
+        "value": "time:D.M."
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "auto"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true
+   }
+  },
+  {
+   "id": 8,
+   "type": "table",
+   "title": "Viimeisimmät käynnit",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 23,
+    "w": 8,
+    "h": 12
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\") |> range(start: -7d) |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> keep(columns: [\"_time\", \"_value\"]) |> group() |> sort(columns: [\"_time\"], desc: true) |> limit(n: 25)\n  |> rename(columns: {_time: \"Aika\", _value: \"Laji\"})"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {},
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Laji"
+      },
+      "properties": [
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "tuntematon": {
+            "text": "tuntematon (odottaa)",
+            "color": "#b26b00"
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "color-text"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "showHeader": true
+   }
+  },
+  {
+   "id": 9,
+   "type": "timeseries",
+   "title": "$species",
+   "datasource": {
+    "type": "influxdb",
+    "uid": "birds-influxdb"
+   },
+   "repeat": "species",
+   "repeatDirection": "h",
+   "maxPerRow": 4,
+   "gridPos": {
+    "x": 8,
+    "y": 23,
+    "w": 4,
+    "h": 4
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "influxdb",
+      "uid": "birds-influxdb"
+     },
+     "query": "import \"timezone\"\nimport \"date\"\noption location = timezone.location(name: \"Europe/Helsinki\")\nfrom(bucket: \"birds\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\")\n  |> filter(fn: (r) => r._value == \"${species}\")\n  |> map(fn: (r) => ({_time: r._time, _value: 1, _field: \"käynnit\"}))\n  |> group()\n  |> aggregateWindow(every: 1d, fn: sum, createEmpty: true)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "displayName": "käynnit",
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "#257de0"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 100,
+      "lineWidth": 0,
+      "axisSoftMin": 0
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single"
+    }
+   }
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "name": "species",
+    "label": "Laji",
+    "type": "query",
+    "datasource": {
+     "type": "influxdb",
+     "uid": "birds-influxdb"
+    },
+    "multi": true,
+    "includeAll": true,
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "refresh": 2,
+    "query": "from(bucket: \"birds\") |> range(start: -30d) |> filter(fn: (r) => r._measurement == \"visit\" and r._field == \"species\" and r._value != \"tuntematon\" and r._value != \"ei tunnistettava\") |> keep(columns: [\"_value\"]) |> group() |> distinct()"
+   }
+  ]
+ }
+}
