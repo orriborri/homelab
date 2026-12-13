@@ -15,10 +15,14 @@ Its labels also live inside Frigate, where they are hard to keep, correct or reu
 ## Decision
 
 Frigate only watches the camera and produces a **crop** for each **visit**. Our own Rust bird
-service (grown from `bird-counter`) stores every crop with its metadata on the NAS, posts it to
-Discord, and records **identifications**: by hand first, through Discord buttons with a free-text
+service (grown from `bird-counter`) stores every crop with its metadata on the NAS, shows it on its
+own web page, and records **identifications**: by hand first, with species buttons and a free-text
 fallback, and later with suggestions from a model of our choosing. Frigate's bird classifier stays
 disabled.
+
+Amended 2026-12-13 (#669): identification was first planned through a Discord bot; a web page in
+the bird service replaced it for now (no bot, no message limits). Discord may return for
+notifications only.
 
 ## Alternatives considered
 
@@ -36,4 +40,4 @@ disabled.
   model later.
 - The bird service now depends on Frigate's event and snapshot APIs; a Frigate upgrade that
   changes them breaks it.
-- Needs a Discord bot (not just a webhook) for the identification buttons, and a working NAS share.
+- Needs a web page in the bird service (private ingress) and a working NAS share.

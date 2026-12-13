@@ -43,7 +43,7 @@ The picture of the bird in one detection, cut out of the camera frame.
 _Avoid_: Snapshot, thumbnail, image
 
 **Identification**:
-The answer given about a detection: a species, unidentifiable, or not a bird, together with who gave it and when. The latest answer wins.
+The answer given about a detection: a species, unidentifiable, or not a bird, together with when it was given. The latest answer wins.
 _Avoid_: Classification, label, sub-label
 
 **Unknown visit**:
