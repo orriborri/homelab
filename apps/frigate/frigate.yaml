@@ -264,10 +264,11 @@ spec:
         app: bird-service
     spec:
       initContainers:
-        # The service runs as uid 65532; make sure HomeLab/birds exists and is writable by it.
+        # The NAS squashes every writer to its admin user and refuses chown; an open folder lets
+        # the service (uid 65532) write. The share itself is only reachable from the homelab.
         - name: prepare-nas
           image: busybox:1.38
-          command: [sh, -c, 'mkdir -p /nas/birds && chown 65532:65532 /nas/birds']
+          command: [sh, -c, 'mkdir -p /nas/birds && chmod 0777 /nas/birds']
           volumeMounts:
             - {name: nas, mountPath: /nas}
       containers:
