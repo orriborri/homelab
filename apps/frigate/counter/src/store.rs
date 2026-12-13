@@ -34,9 +34,37 @@ pub struct Visit {
     pub identification: Option<Identification>,
     #[serde(default)]
     pub history: Vec<Identification>,
+    /// A model's guesses; never an identification until someone accepts one.
+    #[serde(default)]
+    pub suggestion: Option<Suggestion>,
+}
+
+/// One model guess: Finnish name (or "ei lintu"), scientific name, the model's own probability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Guess {
+    pub finnish: String,
+    pub scientific: String,
+    pub p: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub model: String,
+    pub at: DateTime<Utc>,
+    /// Best first.
+    pub guesses: Vec<Guess>,
 }
 
 impl Visit {
+    /// What the person answered, in the same words a guess uses; None while unknown or unidentifiable.
+    pub fn answer_name(&self) -> Option<&str> {
+        match self.identification.as_ref().map(|i| &i.answer) {
+            Some(Answer::Species { finnish, .. }) => Some(finnish),
+            Some(Answer::NotABird) => Some("ei lintu"),
+            _ => None,
+        }
+    }
+
     /// `YYYY-MM-DD/HHMMSS_<id>` in local (Finnish) time, without extension.
     pub fn stem(&self) -> PathBuf {
         let local = self.arrival.with_timezone(&Helsinki);
@@ -133,6 +161,7 @@ mod tests {
             bbox: None,
             identification: None,
             history: vec![],
+            suggestion: None,
         }
     }
 

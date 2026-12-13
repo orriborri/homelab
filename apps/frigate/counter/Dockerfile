@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # bookworm to match the distroless debian12 runtime glibc
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
@@ -6,6 +7,11 @@ COPY src src
 RUN cargo build --release
 
 FROM gcr.io/distroless/cc-debian12
+# Suggestion model: Google Coral iNat bird classifier converted to float ONNX (Apache-2.0), see model/convert.sh
+ADD --checksum=sha256:f91dd6e5657db27ba7c921786577fd6933fb46fbb18b1270669e6856fe905693 \
+    https://github.com/orriborri/homelab/releases/download/bird-model-v1/bird_float.onnx /model/bird_float.onnx
+ADD --checksum=sha256:a16108dfe3f8daff015b87a97ab6a17e717b9b1bccd719f6d8f747746d7b9277 \
+    https://github.com/orriborri/homelab/releases/download/bird-model-v1/inat_bird_labels.txt /model/inat_bird_labels.txt
 COPY --from=build /src/target/release/bird-counter /bird-counter
 USER 65532
 ENTRYPOINT ["/bird-counter"]

@@ -1,5 +1,6 @@
 //! Bird service: copies every bird Frigate crops onto the NAS (crop + JSON), serves a page to
 //! identify them by hand, and mirrors visits into InfluxDB. See docs/adr/0002 and map #625.
+mod model;
 mod names;
 mod store;
 mod web;
@@ -29,6 +30,8 @@ pub struct App {
     pub cfg: Config,
     pub http: reqwest::Client,
     pub state: Mutex<State>,
+    /// None when the model files are missing; the page then shows no suggestions.
+    pub classifier: Option<Arc<model::Classifier>>,
 }
 
 pub type Shared = Arc<App>;
@@ -56,10 +59,18 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     println!("loaded {} visits", index.len());
+    let classifier = match model::Classifier::load(&env("MODEL", "/model/bird_float.onnx"), &env("MODEL_LABELS", "/model/inat_bird_labels.txt")) {
+        Ok(c) => Some(Arc::new(c)),
+        Err(e) => {
+            eprintln!("no suggestions, model not loaded: {e}");
+            None
+        }
+    };
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
         state: Mutex::new(State { index, nas_ok, names: None }),
+        classifier,
     });
 
     // InfluxDB is derived data: rewrite every stored visit at start (same series + time overwrite).
@@ -70,6 +81,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(sync_loop(app.clone()));
     tokio::spawn(names_loop(app.clone()));
+    tokio::spawn(suggest_loop(app.clone()));
     let listener = tokio::net::TcpListener::bind(env("LISTEN", "0.0.0.0:8080")).await?;
     axum::serve(listener, web::router(app)).await?;
     Ok(())
@@ -93,6 +105,43 @@ async fn names_loop(app: Shared) {
             Err(e) => {
                 eprintln!("species list: {e}");
                 tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+        }
+    }
+}
+
+/// Adds model suggestions to every visit that lacks one (new ones and, after a first start, old ones).
+async fn suggest_loop(app: Shared) {
+    let Some(classifier) = app.classifier.clone() else { return };
+    loop {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let (todo, names) = {
+            let st = app.state.lock().await;
+            let Some(names) = st.names.clone() else { continue }; // needs BirdLife's list to name species
+            let todo: Vec<Visit> = st.index.values().filter(|v| v.suggestion.is_none()).take(200).cloned().collect();
+            (todo, names)
+        };
+        for mut v in todo {
+            let (dir, crop_of) = (app.cfg.data.clone(), v.clone());
+            let Ok(jpg) = nas(move || Ok(std::fs::read(store::crop_path(&dir, &crop_of))?)).await else { break };
+            let (c, n) = (classifier.clone(), names.clone());
+            let guesses = match tokio::task::spawn_blocking(move || c.suggest(&jpg, &n)).await {
+                Ok(Ok(g)) => g,
+                other => {
+                    eprintln!("suggest {}: {:?}", v.id, other.err());
+                    continue;
+                }
+            };
+            v.suggestion = Some(store::Suggestion { model: "inat-bird-mobilenet-v2 (bird-model-v1)".into(), at: Utc::now(), guesses });
+            let (dir, saved) = (app.cfg.data.clone(), v.clone());
+            if nas(move || store::save(&dir, &saved, None)).await.is_err() {
+                break;
+            }
+            let _ = influx_write(&app, std::slice::from_ref(&v)).await;
+            // keep an identification made meanwhile on the page
+            let mut st = app.state.lock().await;
+            if let Some(cur) = st.index.get_mut(&v.id) {
+                cur.suggestion = v.suggestion.clone();
             }
         }
     }
@@ -180,6 +229,7 @@ async fn sync_once(app: &Shared) -> anyhow::Result<()> {
             bbox: data.bbox,
             identification: None,
             history: vec![],
+            suggestion: None,
         };
         let (dir, v) = (app.cfg.data.clone(), visit.clone());
         nas(move || store::save(&dir, &v, Some(&crop))).await?;
@@ -212,8 +262,24 @@ pub fn line(v: &Visit) -> Option<String> {
     ))
 }
 
+/// How a suggestion fared against the person's answer, for the accuracy panel; written once both exist.
+/// `suggestion,camera=<c> top="<fi>",answer="<fi>",p=<0..1>,correct=<0|1>i <arrival ns>`
+pub fn suggestion_line(v: &Visit) -> Option<String> {
+    let top = v.suggestion.as_ref()?.guesses.first()?;
+    let answer = v.answer_name()?;
+    Some(format!(
+        "suggestion,camera={} top=\"{}\",answer=\"{}\",p={},correct={}i {}",
+        esc_tag(&v.camera),
+        esc_str(&top.finnish),
+        esc_str(answer),
+        top.p,
+        i32::from(top.finnish == answer),
+        v.arrival.timestamp_nanos_opt()?
+    ))
+}
+
 pub async fn influx_write(app: &App, visits: &[Visit]) -> anyhow::Result<()> {
-    let lines: Vec<String> = visits.iter().filter_map(line).collect();
+    let lines: Vec<String> = visits.iter().flat_map(|v| [line(v), suggestion_line(v)]).flatten().collect();
     for chunk in lines.chunks(5000) {
         app.http
             .post(format!("{}/api/v2/write", app.cfg.influx))
@@ -262,11 +328,38 @@ mod tests {
             bbox: None,
             identification: None,
             history: vec![],
+            suggestion: None,
         };
         assert_eq!(line(&v).unwrap(), r#"visit,camera=feeder species="tuntematon",visit_id="1.5-ab" 1700000000500000000"#);
         v.identify(Answer::Species { finnish: "talitiainen".into(), scientific: None }, Utc::now());
         assert!(line(&v).unwrap().contains(r#"species="talitiainen""#));
         v.identify(Answer::NotABird, Utc::now());
         assert_eq!(line(&v), None);
+    }
+
+    #[test]
+    fn suggestion_line_scores_the_top_guess_against_the_answer() {
+        let mut v = Visit {
+            id: "x".into(),
+            camera: "feeder".into(),
+            arrival: ts(1700000000.0),
+            departure: None,
+            score: None,
+            bbox: None,
+            identification: None,
+            history: vec![],
+            suggestion: Some(store::Suggestion {
+                model: "m".into(),
+                at: Utc::now(),
+                guesses: vec![store::Guess { finnish: "talitiainen".into(), scientific: "Parus major".into(), p: 0.71 }],
+            }),
+        };
+        assert_eq!(suggestion_line(&v), None, "no answer yet, nothing to score");
+        v.identify(Answer::Species { finnish: "talitiainen".into(), scientific: None }, Utc::now());
+        assert_eq!(suggestion_line(&v).unwrap(), r#"suggestion,camera=feeder top="talitiainen",answer="talitiainen",p=0.71,correct=1i 1700000000000000000"#);
+        v.identify(Answer::Species { finnish: "sinitiainen".into(), scientific: None }, Utc::now());
+        assert!(suggestion_line(&v).unwrap().contains("correct=0i"));
+        v.identify(Answer::Unidentifiable, Utc::now());
+        assert_eq!(suggestion_line(&v), None, "unidentifiable has no truth to score against");
     }
 }

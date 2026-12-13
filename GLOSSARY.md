@@ -46,6 +46,10 @@ _Avoid_: Snapshot, thumbnail, image
 The answer given about a detection: a species, unidentifiable, or not a bird, together with when it was given. The latest answer wins.
 _Avoid_: Classification, label, sub-label
 
+**Suggestion**:
+A model's guesses about the species in a crop, each with how sure the model is. It is not an identification until someone accepts it.
+_Avoid_: Prediction, classification, auto-label
+
 **Unknown visit**:
 A visit that nobody has identified yet. It still counts as a visit.
 _Avoid_: Unclassified bird, miss

@@ -113,6 +113,26 @@ async fn identify(State(app): State<Shared>, Path(id): Path<String>, Form(c): Fo
     Redirect::to("/").into_response()
 }
 
+/// The model's top 3 with its own probability; the first is pre-selected (Enter accepts it).
+fn suggestion_html(v: &Visit) -> String {
+    let Some(s) = v.suggestion.as_ref().filter(|s| !s.guesses.is_empty()) else {
+        return "<p class=suggest>Ei ehdotusta vielä.</p>".into();
+    };
+    let buttons: String = s
+        .guesses
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let value = if g.finnish == crate::model::NOT_A_BIRD { "not_a_bird".to_string() } else { format!("sp:{}", esc(&g.finnish)) };
+            let (class, key) = if i == 0 { (" class=top", " data-key=Enter") } else { ("", "") };
+            let pct = if g.p < 0.005 { "<1 %".to_string() } else { format!("{:.0} %", g.p * 100.0) };
+            format!("<button name=answer value=\"{value}\"{class}{key}>{}{} <span class=p>{pct}</span></button>", if i == 0 { "<kbd>⏎</kbd>" } else { "" }, esc(&g.finnish))
+        })
+        .collect();
+    let unsure = if s.guesses[0].p < 0.3 { "<span class=unsure>malli on epävarma</span>" } else { "" };
+    format!("<div class=suggest>Mallin ehdotus: {buttons} {unsure}</div>")
+}
+
 fn answer_text(v: &Visit) -> String {
     match v.identification.as_ref().map(|i| &i.answer) {
         None => "tuntematon".into(),
@@ -155,6 +175,7 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
   <form method=post action="/identify/{id}">
     <p class=meta>{when}{stay} · nykyinen vastaus: <b>{current}</b></p>
     {msg}
+    {suggest}
     <div class=species>{buttons}</div>
     <div class=special>
       <button name=answer value=not_a_bird data-key=x><kbd>x</kbd>Ei lintu</button>
@@ -166,6 +187,7 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
                 id = esc(&v.id),
                 current = esc(&answer_text(v)),
                 msg = message.map(|m| format!("<p class=hint>{m}</p>")).unwrap_or_default(),
+                suggest = suggestion_html(v),
             )
         }
     };
@@ -185,6 +207,8 @@ button{{font:inherit;padding:8px 10px;border:1px solid #cfcfca;border-radius:8px
 button:hover{{border-color:#257de0}}
 kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padding:0 4px;margin-right:6px}}
 .special,.other{{display:flex;gap:6px;margin-top:10px}} .other input{{flex:1;font:inherit;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
+.suggest{{margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#666}}
+.suggest .top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#b26b00;font-size:13px}}
 .meta{{color:#666;margin:0 0 10px}} .hint{{background:#e8f1fc;padding:8px;border-radius:8px}} .done{{font-size:20px}}
 .recent{{display:flex;gap:8px;overflow-x:auto;margin-top:24px;padding-top:12px;border-top:1px solid #e3e3e0}}
 .recent a{{text-decoration:none;color:#191919;font-size:12px;text-align:center;width:90px;flex:none}}
@@ -194,7 +218,11 @@ kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padd
 <main>{banner}{main}<h3>Viimeisimmät vastaukset</h3><div class=recent>{recent}</div></main>
 <script>
 document.addEventListener("keydown", e => {{
-  if (e.target.closest("input")) return;
+  if (e.target.closest("input")) {{
+    // Enter in the text box saves the text, not the pre-selected suggestion
+    if (e.key === "Enter") {{ e.preventDefault(); document.querySelector('button[value="text"]').click(); }}
+    return;
+  }}
   const b = document.querySelector(`button[data-key="${{e.key}}"]`);
   if (b) {{ b.click(); }}
 }});
