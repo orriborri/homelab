@@ -171,33 +171,121 @@ spec:
         - name: shm
           emptyDir: {medium: Memory, sizeLimit: 256Mi}
 ---
+# Crops + JSON live on the NAS at HomeLab/birds (map #625, ticket #657). A fixed path with Retain,
+# not the homelab-nfs provisioner, so deleting the app or claim never touches the record.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bird-crops
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - nfsvers=4.1
+    - soft # fail instead of hanging when the NAS is away; the service retries from Frigate
+    - timeo=150
+    - retrans=3
+  nfs:
+    server: 192.168.1.244
+    path: /volume3/HomeLab
+  claimRef:
+    namespace: default
+    name: bird-crops
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bird-crops
+  namespace: default
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: bird-crops
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bird-service
+  namespace: default
+spec:
+  selector:
+    app: bird-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bird-service-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: ${LETSENCRYPT_CLUSTER_ISSUER}
+spec:
+  ingressClassName: private
+  tls:
+    - hosts:
+        - birds.orriborri.com
+      secretName: birds-tls
+  rules:
+    - host: birds.orriborri.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bird-service
+                port:
+                  number: 80
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: bird-counter
+  name: bird-service
   namespace: default
 spec:
-  replicas: 1
+  replicas: 1 # one writer per visit file
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
-      app: bird-counter
+      app: bird-service
   template:
     metadata:
       labels:
-        app: bird-counter
+        app: bird-service
     spec:
+      initContainers:
+        # The service runs as uid 65532; make sure HomeLab/birds exists and is writable by it.
+        - name: prepare-nas
+          image: busybox:1.38
+          command: [sh, -c, 'mkdir -p /nas/birds && chown 65532:65532 /nas/birds']
+          volumeMounts:
+            - {name: nas, mountPath: /nas}
       containers:
-        - name: bird-counter
-          image: ghcr.io/orriborri/homelab-bird-counter:3218ee404d519bced31ddd88b2df27a70143c8ef@sha256:6ce505ea0ea9425a08968be2290fbc0a75ee6ff4e9740f1cd74752a3c6ecc6c8
+        - name: bird-service
+          image: ghcr.io/orriborri/homelab-bird-counter:36d83fed87e979e7b453bac5d5200acecf825985@sha256:8fa897def3141d4e3f734308af3e76cca4b23d30c5c6e779b25210511ce1523a
           env:
-            - name: MQTT_USER
-              value: frigate
-            - name: MQTT_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: frigate-env, key: FRIGATE_MQTT_PASSWORD}
             - name: INFLUX_TOKEN
               valueFrom:
                 secretKeyRef: {name: frigate-env, key: INFLUX_TOKEN}
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - {name: nas, mountPath: /data, subPath: birds}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
           resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {memory: 64Mi}
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: nas
+          persistentVolumeClaim: {claimName: bird-crops}
