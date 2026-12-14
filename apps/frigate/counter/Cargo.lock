@@ -134,6 +134,7 @@ dependencies = [
  "calamine",
  "chrono",
  "chrono-tz",
+ "form_urlencoded",
  "image",
  "reqwest",
  "serde",

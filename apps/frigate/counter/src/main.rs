@@ -24,6 +24,8 @@ pub struct State {
     pub index: Index,
     pub nas_ok: bool,
     pub names: Option<names::Names>,
+    /// The last attempt to download the species list failed (vs. still loading after a start).
+    pub names_failed: bool,
 }
 
 pub struct App {
@@ -69,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        state: Mutex::new(State { index, nas_ok, names: None }),
+        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false }),
         classifier,
     });
 
@@ -104,6 +106,7 @@ async fn names_loop(app: Shared) {
             }
             Err(e) => {
                 eprintln!("species list: {e}");
+                app.state.lock().await.names_failed = true;
                 tokio::time::sleep(Duration::from_secs(3600)).await;
             }
         }
