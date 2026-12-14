@@ -28,6 +28,8 @@ pub fn router(app: Shared) -> Router {
         .route("/identify/{id}", post(identify))
         .route("/ryhmat", get(groups))
         .route("/bulk", post(bulk))
+        .route("/tilastot", get(stats))
+        .route("/kuvat", get(gallery))
         .route("/healthz", get(|| async { "ok" }))
         .with_state(app)
 }
@@ -260,7 +262,7 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
             )
         }
     };
-    shell("tunnistus", &line, &format!("{banner}{main}<h3>Viimeisimmät vastaukset</h3><div class=recent>{recent}</div>"), true)
+    shell("tunnistus", &line, &format!("{banner}{main}<h3>Viimeisimmät vastaukset</h3><div class=recent>{recent}</div>"), "/")
 }
 
 // ---------- grouped by bird, bulk ----------
@@ -351,7 +353,7 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
     );
     let hint = if identified { "Ryhmitelty oman vastauksen mukaan. Valitse väärät ja korjaa ne kerralla." } else { "Ryhmitelty mallin parhaan arvauksen mukaan, varmimmat ensin. Yli 50 %:n arvaukset on valittu valmiiksi." };
     let empty = if groups.is_empty() { "<p class=done>Ei mitään tässä.</p>" } else { "" };
-    shell("ryhmät", &line, &format!("{banner}{tabs}<p class=meta>{hint}</p>{msg}{empty}{body}"), false)
+    shell("ryhmät", &line, &format!("{banner}{tabs}<p class=meta>{hint}</p>{msg}{empty}{body}"), "/ryhmat")
 }
 
 /// Applies one answer to every ticked crop of a group. The form repeats `id`, so it is parsed by hand.
@@ -396,10 +398,168 @@ async fn bulk(State(app): State<Shared>, body: Bytes) -> Response {
     to(&msg)
 }
 
+// ---------- statistics ----------
+
+/// Visits (rejected detections excluded) per answer, newest-first counts within `since`.
+fn counts_since<'a>(visits: impl Iterator<Item = &'a Visit>, since: chrono::DateTime<Utc>) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for v in visits.filter(|v| v.arrival >= since) {
+        if let Some(sp) = v.species_field() {
+            *out.entry(sp).or_default() += 1;
+        }
+    }
+    out
+}
+
+fn bar(n: usize, max: usize) -> String {
+    format!("<span class=bar style=\"width:{}px\"></span>", if max == 0 { 0 } else { (n * 220).div_ceil(max) })
+}
+
+async fn stats(State(app): State<Shared>) -> Html<String> {
+    let visits: Vec<Visit> = app.state.lock().await.index.values().cloned().collect();
+    let now = Utc::now();
+    let local_midnight = now.with_timezone(&Helsinki).date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Helsinki).unwrap().with_timezone(&Utc);
+    let (today, week, month) = (
+        counts_since(visits.iter(), local_midnight),
+        counts_since(visits.iter(), now - chrono::Duration::days(7)),
+        counts_since(visits.iter(), now - chrono::Duration::days(30)),
+    );
+    let total = |m: &BTreeMap<String, usize>| m.values().sum::<usize>();
+    let waiting = visits.iter().filter(|v| v.identification.is_none()).count();
+    let tiles = format!(
+        "<div class=tiles><div class=tile><b>{}</b><span>käyntiä tänään</span></div><div class=tile><b>{}</b><span>käyntiä 7 pv</span></div><div class=tile><b>{}</b><span>käyntiä 30 pv</span></div><div class=tile><b>{}</b><span>lajia 30 pv</span></div><div class=tile><b>{waiting}</b><span>odottaa tunnistusta</span></div></div>",
+        total(&today),
+        total(&week),
+        total(&month),
+        month.keys().filter(|k| !["tuntematon", "ei tunnistettava"].contains(&k.as_str())).count(),
+    );
+    let mut species: Vec<(&String, &usize)> = month.iter().collect();
+    species.sort_by(|a, b| b.1.cmp(a.1));
+    let max = species.first().map_or(0, |s| *s.1);
+    let rows: String = species
+        .iter()
+        .map(|(sp, n)| {
+            let last = visits.iter().filter(|v| v.species_field().as_deref() == Some(sp.as_str())).map(|v| v.arrival).max();
+            format!(
+                "<tr><td><a href=\"/kuvat?laji={}\">{}</a></td><td class=n>{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td>{}</td></tr>",
+                url_enc(sp),
+                esc(sp),
+                today.get(*sp).copied().unwrap_or(0),
+                week.get(*sp).copied().unwrap_or(0),
+                bar(**n, max),
+                last.map(|t| t.with_timezone(&Helsinki).format("%-d.%-m. %H.%M").to_string()).unwrap_or_default()
+            )
+        })
+        .collect();
+    // per day, last 14 days, and per hour of day, last 30 days (all visits)
+    let mut days: BTreeMap<String, usize> = BTreeMap::new();
+    let mut hours = [0usize; 24];
+    for v in visits.iter().filter(|v| v.species_field().is_some()) {
+        let local = v.arrival.with_timezone(&Helsinki);
+        if v.arrival >= now - chrono::Duration::days(14) {
+            *days.entry(local.format("%Y-%m-%d").to_string()).or_default() += 1;
+        }
+        if v.arrival >= now - chrono::Duration::days(30) {
+            hours[chrono::Timelike::hour(&local) as usize] += 1;
+        }
+    }
+    let dmax = days.values().copied().max().unwrap_or(0);
+    let day_rows: String = days
+        .iter()
+        .rev()
+        .map(|(d, n)| format!("<tr><td><a href=\"/kuvat?paiva={d}\">{}.{}.</a></td><td class=n>{n}</td><td>{}</td></tr>", d[8..].trim_start_matches('0'), d[5..7].trim_start_matches('0'), bar(*n, dmax)))
+        .collect();
+    let hmax = hours.iter().copied().max().unwrap_or(0);
+    let hour_rows: String = hours.iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("<tr><td>klo {h:02}</td><td class=n>{n}</td><td>{}</td></tr>", bar(*n, hmax))).collect();
+    let (line, banner) = status(&app).await;
+    shell(
+        "tilastot",
+        &line,
+        &format!(
+            r#"{banner}{tiles}
+<div class=card><h2>Lajit, 30 päivää</h2><table class=t><tr><th>Laji</th><th class=n>Tänään</th><th class=n>7 pv</th><th class=n>30 pv</th><th></th><th>Viimeksi</th></tr>{rows}</table></div>
+<div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class=t>{day_rows}</table></div>
+<div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2><table class=t>{hour_rows}</table></div>"#
+        ),
+        "/tilastot",
+    )
+}
+
+// ---------- gallery ----------
+
+#[derive(Deserialize)]
+struct GalleryQuery {
+    laji: Option<String>,
+    paiva: Option<String>,
+    sivu: Option<usize>,
+}
+
+const PAGE: usize = 48;
+
+async fn gallery(State(app): State<Shared>, Query(q): Query<GalleryQuery>) -> Html<String> {
+    let laji = q.laji.filter(|s| !s.is_empty());
+    let paiva = q.paiva.filter(|s| !s.is_empty());
+    let (mut shown, choices): (Vec<Visit>, Vec<String>) = {
+        let st = app.state.lock().await;
+        let mut choices: Vec<String> = st.index.values().map(answer_text).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        choices.sort();
+        let shown = st
+            .index
+            .values()
+            .filter(|v| laji.as_deref().is_none_or(|l| answer_text(v) == l))
+            .filter(|v| paiva.as_deref().is_none_or(|d| v.arrival.with_timezone(&Helsinki).format("%Y-%m-%d").to_string() == d))
+            .cloned()
+            .collect();
+        (shown, choices)
+    };
+    shown.sort_by_key(|v| std::cmp::Reverse(v.arrival));
+    let count = shown.len();
+    let page = q.sivu.unwrap_or(0).min(count.saturating_sub(1) / PAGE);
+    let tiles: String = shown
+        .iter()
+        .skip(page * PAGE)
+        .take(PAGE)
+        .map(|v| {
+            format!(
+                "<a href=\"/visit/{id}\"><img src=\"/crop/{id}\" loading=lazy alt=\"\"><b>{}</b> <span>{}</span></a>",
+                esc(&answer_text(v)),
+                v.arrival.with_timezone(&Helsinki).format("%-d.%-m. %H.%M"),
+                id = esc(&v.id)
+            )
+        })
+        .collect();
+    let options: String = choices
+        .iter()
+        .map(|c| format!("<option value=\"{0}\"{1}>{0}</option>", esc(c), if laji.as_deref() == Some(c.as_str()) { " selected" } else { "" }))
+        .collect();
+    let link = |p: usize| format!("/kuvat?laji={}&paiva={}&sivu={p}", url_enc(laji.as_deref().unwrap_or("")), url_enc(paiva.as_deref().unwrap_or("")));
+    let pages = count.div_ceil(PAGE).max(1);
+    let pager = format!(
+        "<div class=pager>{}<span>sivu {} / {pages} · {count} kuvaa</span>{}</div>",
+        if page > 0 { format!("<a href=\"{}\">← uudemmat</a>", link(page - 1)) } else { String::new() },
+        page + 1,
+        if page + 1 < pages { format!("<a href=\"{}\">vanhemmat →</a>", link(page + 1)) } else { String::new() }
+    );
+    let (line, banner) = status(&app).await;
+    shell(
+        "kuvat",
+        &line,
+        &format!(
+            r#"{banner}<form class=filters method=get action="/kuvat"><select name=laji><option value="">kaikki lajit</option>{options}</select><input type=date name=paiva value="{}"><button>Näytä</button><a href="/kuvat">tyhjennä</a></form>
+<div class=gal>{tiles}</div>{pager}"#,
+            esc(paiva.as_deref().unwrap_or(""))
+        ),
+        "/kuvat",
+    )
+}
+
 // ---------- layout ----------
 
-fn shell(title: &str, status_line: &str, body: &str, single: bool) -> Html<String> {
-    let (one, grouped) = if single { (" class=on", "") } else { ("", " class=on") };
+fn shell(title: &str, status_line: &str, body: &str, active: &str) -> Html<String> {
+    let nav: String = [("/", "Yksi kerrallaan"), ("/ryhmat", "Ryhmät"), ("/tilastot", "Tilastot"), ("/kuvat", "Kuvat")]
+        .iter()
+        .map(|(href, name)| format!("<a href=\"{href}\"{}>{name}</a>", if *href == active { " class=on" } else { "" }))
+        .collect();
     Html(format!(
         r#"<!doctype html><html lang=fi><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Lintulauta – {title}</title>
@@ -433,8 +593,16 @@ kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padd
 .thumb input:checked ~ img{{opacity:1;outline-color:#257de0}}
 .thumb a{{position:absolute;right:6px;top:4px;color:#fff;text-shadow:0 0 3px #000;text-decoration:none}}
 .actions{{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;color:#666}}
+.tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}}
+.tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
+.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px}} .card h2{{font-size:16px;margin:0 0 8px}}
+table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px}} .t td.n{{text-align:right}}
+.bar{{display:inline-block;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
+.filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #cfcfca;border-radius:8px}}
+.gal{{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}} .gal a{{text-decoration:none;color:#191919;font-size:12px}} .gal img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}} .gal span{{color:#666}}
+.pager{{display:flex;gap:12px;margin-top:12px}}
 </style></head><body>
-<header><nav><a href="/"{one}>Yksi kerrallaan</a><a href="/ryhmat"{grouped}>Ryhmät</a></nav><span>{status_line}</span></header>
+<header><nav>{nav}</nav><span>{status_line}</span></header>
 <main>{body}</main>
 <script>
 document.addEventListener("keydown", e => {{
@@ -456,6 +624,28 @@ document.querySelectorAll(".toggle").forEach(t => t.addEventListener("change", (
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_leave_out_rejected_and_old_visits() {
+        let at = |s: &str| s.parse::<chrono::DateTime<Utc>>().unwrap();
+        let mk = |id: &str, t: &str, a: Option<Answer>| {
+            let mut v = Visit { id: id.into(), camera: "feeder".into(), arrival: at(t), departure: None, score: None, bbox: None, identification: None, history: vec![], suggestion: None };
+            if let Some(a) = a {
+                v.identify(a, Utc::now());
+            }
+            v
+        };
+        let vs = [
+            mk("a", "2026-12-14T10:00:00Z", Some(Answer::Species { finnish: "talitiainen".into(), scientific: None })),
+            mk("b", "2026-12-14T11:00:00Z", Some(Answer::NotABird)),
+            mk("c", "2026-12-14T12:00:00Z", None),
+            mk("d", "2026-12-01T12:00:00Z", Some(Answer::Species { finnish: "talitiainen".into(), scientific: None })),
+        ];
+        let c = counts_since(vs.iter(), at("2026-12-10T00:00:00Z"));
+        assert_eq!(c.get("talitiainen"), Some(&1));
+        assert_eq!(c.get("tuntematon"), Some(&1));
+        assert_eq!(c.values().sum::<usize>(), 2, "the rejected detection is not a visit");
+    }
 
     #[test]
     fn url_messages_lose_their_markup() {
