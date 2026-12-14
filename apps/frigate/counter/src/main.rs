@@ -26,6 +26,8 @@ pub struct State {
     pub names: Option<names::Names>,
     /// The last attempt to download the species list failed (vs. still loading after a start).
     pub names_failed: bool,
+    /// Answers to put back on visits the sync fetches again (see `store::load`, `influx_answers`).
+    pub restore: store::Restore,
 }
 
 pub struct App {
@@ -53,11 +55,11 @@ async fn main() -> anyhow::Result<()> {
         influx_token: env("INFLUX_TOKEN", ""),
     };
     let data = cfg.data.clone();
-    let (index, nas_ok) = match nas(move || store::load(&data)).await {
-        Ok(i) => (i, true),
+    let (index, restore, nas_ok) = match nas(move || store::load(&data)).await {
+        Ok((i, r)) => (i, r, true),
         Err(e) => {
             eprintln!("NAS not readable at start: {e}");
-            (Index::new(), false)
+            (Index::new(), store::Restore::new(), false)
         }
     };
     println!("loaded {} visits", index.len());
@@ -71,9 +73,26 @@ async fn main() -> anyhow::Result<()> {
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false }),
+        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false, restore: store::Restore::new() }),
         classifier,
     });
+
+    // Answers for visits missing from the NAS: InfluxDB still has the species of every visit that
+    // was answered; a damaged visit's own JSON (kept in `restore`) wins over it.
+    let mut answers = match influx_answers(&app).await {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("influx answers: {e}");
+            store::Restore::new()
+        }
+    };
+    {
+        let mut st = app.state.lock().await;
+        answers.retain(|id, _| !st.index.contains_key(id));
+        answers.extend(restore);
+        println!("{} answers to restore on re-fetched visits", answers.len());
+        st.restore = answers;
+    }
 
     // InfluxDB is derived data: rewrite every stored visit at start (same series + time overwrite).
     let all: Vec<Visit> = app.state.lock().await.index.values().cloned().collect();
@@ -173,8 +192,11 @@ fn ts(secs: f64) -> DateTime<Utc> {
 /// Polls Frigate for finished bird events and stores any the NAS doesn't have yet. Polling
 /// (not MQTT) means restarts and NAS outages just catch up from Frigate's 30-day snapshots.
 async fn sync_loop(app: Shared) {
+    let mut full = true; // the first pass after a start re-checks Frigate's whole 30 days
     loop {
-        if let Err(e) = sync_once(&app).await {
+        let r = sync_once(&app, full).await;
+        full = r.is_err() && full;
+        if let Err(e) = r {
             eprintln!("sync: {e}");
             app.state.lock().await.nas_ok = false;
         }
@@ -182,8 +204,10 @@ async fn sync_loop(app: Shared) {
     }
 }
 
-async fn sync_once(app: &Shared) -> anyhow::Result<()> {
-    let after = {
+async fn sync_once(app: &Shared, full: bool) -> anyhow::Result<()> {
+    let after = if full {
+        Utc::now().timestamp() - 30 * 24 * 3600
+    } else {
         let st = app.state.lock().await;
         // 1 h overlap catches birds that arrived earlier but left later than the newest stored one.
         st.index.values().map(|v| v.arrival.timestamp() - 3600).max().unwrap_or(Utc::now().timestamp() - 30 * 24 * 3600)
@@ -223,7 +247,7 @@ async fn sync_once(app: &Shared) -> anyhow::Result<()> {
             .bytes()
             .await?;
         let data = ev.data.unwrap_or(FrigateData { bbox: None, top_score: None });
-        let visit = Visit {
+        let mut visit = Visit {
             id: ev.id,
             camera: ev.camera,
             arrival: ts(ev.start_time),
@@ -234,6 +258,9 @@ async fn sync_once(app: &Shared) -> anyhow::Result<()> {
             history: vec![],
             suggestion: None,
         };
+        if let Some(answer) = app.state.lock().await.restore.remove(&visit.id) {
+            visit.identify(answer, Utc::now());
+        }
         let (dir, v) = (app.cfg.data.clone(), visit.clone());
         nas(move || store::save(&dir, &v, Some(&crop))).await?;
         if let Err(e) = influx_write(app, std::slice::from_ref(&visit)).await {
@@ -296,6 +323,55 @@ pub async fn influx_write(app: &App, visits: &[Visit]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The latest answer InfluxDB holds per visit id (only answered ones; "tuntematon" is skipped).
+async fn influx_answers(app: &App) -> anyhow::Result<store::Restore> {
+    let flux = r#"from(bucket: "birds") |> range(start: -400d)
+  |> filter(fn: (r) => r._measurement == "visit")
+  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> filter(fn: (r) => r.species != "tuntematon")
+  |> keep(columns: ["visit_id", "species"])"#;
+    let csv = app
+        .http
+        .post(format!("{}/api/v2/query", app.cfg.influx))
+        .query(&[("org", &app.cfg.influx_org)])
+        .header("Authorization", format!("Token {}", app.cfg.influx_token))
+        .header("Content-Type", "application/vnd.flux")
+        .header("Accept", "application/csv")
+        .body(flux)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    Ok(parse_answers(&csv))
+}
+
+/// Reads `visit_id` and `species` columns out of InfluxDB's annotated-less CSV response.
+fn parse_answers(csv: &str) -> store::Restore {
+    let mut out = store::Restore::new();
+    let (mut id_col, mut sp_col) = (None, None);
+    for line in csv.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+        let cells: Vec<&str> = line.split(',').collect();
+        if cells.contains(&"visit_id") && cells.contains(&"species") {
+            id_col = cells.iter().position(|c| *c == "visit_id");
+            sp_col = cells.iter().position(|c| *c == "species");
+            continue;
+        }
+        let (Some(i), Some(s)) = (id_col, sp_col) else { continue };
+        let (Some(id), Some(sp)) = (cells.get(i), cells.get(s)) else { continue };
+        let answer = match *sp {
+            "tuntematon" | "" => continue,
+            "ei tunnistettava" => store::Answer::Unidentifiable,
+            fi => store::Answer::Species {
+                finnish: fi.to_string(),
+                scientific: names::MENU.iter().find(|(f, _)| *f == fi).map(|(_, s)| s.to_string()),
+            },
+        };
+        out.insert(id.to_string(), answer);
+    }
+    out
+}
+
 /// Removes a rejected detection's point (same camera, exactly its arrival time).
 pub async fn influx_delete(app: &App, v: &Visit) -> anyhow::Result<()> {
     let start = v.arrival;
@@ -338,6 +414,15 @@ mod tests {
         assert!(line(&v).unwrap().contains(r#"species="talitiainen""#));
         v.identify(Answer::NotABird, Utc::now());
         assert_eq!(line(&v), None);
+    }
+
+    #[test]
+    fn reads_answers_from_influx_csv() {
+        let csv = ",result,table,species,visit_id\r\n,_result,0,talitiainen,1.5-ab\r\n,_result,0,ei tunnistettava,2.5-cd\r\n,_result,0,tuntematon,3.5-ef\r\n\r\n";
+        let a = parse_answers(csv);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a["1.5-ab"], Answer::Species { finnish: "talitiainen".into(), scientific: Some("Parus major".into()) });
+        assert_eq!(a["2.5-cd"], Answer::Unidentifiable);
     }
 
     #[test]

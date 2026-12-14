@@ -92,10 +92,15 @@ impl Visit {
 /// Every visit on the NAS, keyed by Frigate's event id.
 pub type Index = BTreeMap<String, Visit>;
 
-pub fn load(dir: &Path) -> anyhow::Result<Index> {
-    let mut index = Index::new();
+/// Answers kept from visits that must be fetched again (their crop is missing or empty).
+pub type Restore = BTreeMap<String, Answer>;
+
+/// Loads every intact visit. A visit whose JSON is empty or broken, or whose crop is missing or
+/// empty, is left out so the sync fetches it again from Frigate; an answer it had goes to `Restore`.
+pub fn load(dir: &Path) -> anyhow::Result<(Index, Restore)> {
+    let (mut index, mut restore) = (Index::new(), Restore::new());
     if !dir.exists() {
-        return Ok(index);
+        return Ok((index, restore));
     }
     for day in std::fs::read_dir(dir)? {
         let day = day?.path();
@@ -107,14 +112,22 @@ pub fn load(dir: &Path) -> anyhow::Result<Index> {
             if f.extension().is_some_and(|e| e == "json") {
                 match std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<Visit>(&b)?)) {
                     Ok(v) => {
-                        index.insert(v.id.clone(), v);
+                        let crop_ok = std::fs::metadata(crop_path(dir, &v)).is_ok_and(|m| m.len() > 0);
+                        if crop_ok {
+                            index.insert(v.id.clone(), v);
+                        } else {
+                            eprintln!("refetching {}: crop missing or empty", v.id);
+                            if let Some(i) = v.identification {
+                                restore.insert(v.id, i.answer);
+                            }
+                        }
                     }
                     Err(e) => eprintln!("skipping {}: {e}", f.display()),
                 }
             }
         }
     }
-    Ok(index)
+    Ok((index, restore))
 }
 
 /// Writes the crop (if given) and then the JSON, each via a temp file + rename,
@@ -140,10 +153,17 @@ fn file(dir: &Path, visit: &Visit, ext: &str) -> PathBuf {
     p.into()
 }
 
+/// Temp file, fsync, rename. The fsync matters on NFS: a full or unreachable NAS only reports
+/// the failed write when the data is flushed, and `std::fs::write` drops that error on close
+/// (2026-12-14: a full share left 178 empty JSON files that looked written).
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    std::fs::write(&tmp, bytes)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(tmp, path)
 }
 
@@ -193,11 +213,18 @@ mod tests {
         w.id = "1797165835.9-zz".into();
         save(&dir, &v, Some(b"jpg")).unwrap();
         save(&dir, &w, Some(b"jpg2")).unwrap();
-        let index = load(&dir).unwrap();
+        let (index, _) = load(&dir).unwrap();
         assert_eq!(index.len(), 2);
         assert_eq!(index[&v.id].arrival, v.arrival);
         assert_eq!(std::fs::read(crop_path(&dir, &v)).unwrap(), b"jpg");
         assert_eq!(std::fs::read(crop_path(&dir, &w)).unwrap(), b"jpg2");
+        // an empty crop sends the visit back to be fetched again, keeping its answer
+        let mut w = w;
+        w.identify(Answer::Unidentifiable, Utc::now());
+        save(&dir, &w, Some(b"")).unwrap();
+        let (index, restore) = load(&dir).unwrap();
+        assert!(!index.contains_key(&w.id));
+        assert_eq!(restore.get(&w.id), Some(&Answer::Unidentifiable));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
