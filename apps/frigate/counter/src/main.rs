@@ -36,6 +36,9 @@ pub struct App {
     pub state: Mutex<State>,
     /// None when the model files are missing; the page then shows no suggestions.
     pub classifier: Option<Arc<model::Classifier>>,
+    /// Held while a visit is read, changed and saved, so an answer and a suggestion saved at the
+    /// same time can't overwrite each other with a stale copy.
+    pub write: Mutex<()>,
 }
 
 pub type Shared = Arc<App>;
@@ -75,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
         state: Mutex::new(State { index, nas_ok, names: None, names_failed: false, restore: store::Restore::new() }),
         classifier,
+        write: Mutex::new(()),
     });
 
     // Answers for visits missing from the NAS: InfluxDB still has the species of every visit that
@@ -143,7 +147,7 @@ async fn suggest_loop(app: Shared) {
             let todo: Vec<Visit> = st.index.values().filter(|v| v.suggestion.is_none()).take(200).cloned().collect();
             (todo, names)
         };
-        for mut v in todo {
+        for v in todo {
             let (dir, crop_of) = (app.cfg.data.clone(), v.clone());
             let Ok(jpg) = nas(move || Ok(std::fs::read(store::crop_path(&dir, &crop_of))?)).await else { break };
             let (c, n) = (classifier.clone(), names.clone());
@@ -154,17 +158,16 @@ async fn suggest_loop(app: Shared) {
                     continue;
                 }
             };
-            v.suggestion = Some(store::Suggestion { model: "inat-bird-mobilenet-v2 (bird-model-v1)".into(), at: Utc::now(), guesses });
-            let (dir, saved) = (app.cfg.data.clone(), v.clone());
+            let _w = app.write.lock().await;
+            // the current visit, not the copy taken before the slow part: an answer may have come in
+            let Some(mut cur) = app.state.lock().await.index.get(&v.id).cloned() else { continue };
+            cur.suggestion = Some(store::Suggestion { model: "inat-bird-mobilenet-v2 (bird-model-v1)".into(), at: Utc::now(), guesses });
+            let (dir, saved) = (app.cfg.data.clone(), cur.clone());
             if nas(move || store::save(&dir, &saved, None)).await.is_err() {
                 break;
             }
-            let _ = influx_write(&app, std::slice::from_ref(&v)).await;
-            // keep an identification made meanwhile on the page
-            let mut st = app.state.lock().await;
-            if let Some(cur) = st.index.get_mut(&v.id) {
-                cur.suggestion = v.suggestion.clone();
-            }
+            let _ = influx_write(&app, std::slice::from_ref(&cur)).await;
+            app.state.lock().await.index.insert(cur.id.clone(), cur);
         }
     }
 }

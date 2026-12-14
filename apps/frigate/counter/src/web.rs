@@ -111,6 +111,7 @@ async fn resolve(app: &Shared, value: &str, text: Option<String>) -> Result<Answ
 
 /// Records an answer for one visit: JSON on the NAS first (the record), then InfluxDB.
 async fn apply(app: &Shared, id: &str, answer: Answer) -> Result<(), String> {
+    let _w = app.write.lock().await; // see App::write
     let Some(mut v) = app.state.lock().await.index.get(id).cloned() else {
         return Err(format!("{id}: ei löydy"));
     };
