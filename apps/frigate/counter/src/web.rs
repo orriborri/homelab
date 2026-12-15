@@ -100,10 +100,14 @@ async fn resolve(app: &Shared, value: &str, text: Option<String>) -> Result<Answ
         sp if sp.starts_with("sp:") => {
             let fi = sp[3..].to_string();
             let sci = match names::MENU.iter().find(|(f, _)| *f == fi) {
-                Some((_, s)) => Some(s.to_string()),
-                None => app.state.lock().await.names.as_ref().and_then(|l| l.get(&fi).cloned()),
+                Some((_, s)) => s.to_string(),
+                // not on the buttons: it must be a name on BirdLife's list, never arbitrary text
+                None => match app.state.lock().await.names.as_ref().and_then(|l| l.get(&fi).cloned()) {
+                    Some(s) => s,
+                    None => return Err(Rejected::Bad),
+                },
             };
-            Ok(Answer::Species { finnish: fi, scientific: sci })
+            Ok(Answer::Species { finnish: fi, scientific: Some(sci) })
         }
         _ => Err(Rejected::Bad),
     }
@@ -296,6 +300,12 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
     groups.sort_by_key(|(_, vs)| std::cmp::Reverse(vs.len()));
 
     let back = format!("/ryhmat?tab={tab}");
+    // every group offers the 24 menu birds as a dropdown; the free-text box autocompletes from the whole Finnish list
+    let pick: String = names::MENU.iter().map(|(fi, _)| format!("<option value=\"{0}\">{0}</option>", esc(fi))).collect();
+    let datalist: String = match app.state.lock().await.names.as_ref() {
+        Some(list) => format!("<datalist id=lajit>{}</datalist>", list.keys().map(|n| format!("<option value=\"{}\">", esc(n))).collect::<String>()),
+        None => String::new(),
+    };
     let body: String = groups
         .iter_mut()
         .map(|(name, vs)| {
@@ -334,10 +344,12 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
   <div class=thumbs>{thumbs}</div>{more}
   <div class=actions>Merkitse valitut: {primary}
     <button name=answer value=not_a_bird>Ei lintu</button><button name=answer value=unidentifiable>Ei tunnistettava</button>
-    <input name=text placeholder="toinen laji…" autocomplete=off><button name=answer value=text>Tallenna</button>
+    <select name=pick><option value="">valitse laji…</option>{pick}</select><button name=answer value=pick>Merkitse</button>
+    <input name=text list=lajit placeholder="muu laji…" autocomplete=off><button name=answer value=text>Tallenna</button>
   </div>
 </form>"#,
                 anchor = url_enc(name),
+                pick = pick,
                 title = esc(name),
                 count = vs.len(),
                 back = esc(&back),
@@ -354,17 +366,18 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
     );
     let hint = if identified { "Ryhmitelty oman vastauksen mukaan. Valitse väärät ja korjaa ne kerralla." } else { "Ryhmitelty mallin parhaan arvauksen mukaan, varmimmat ensin. Yli 50 %:n arvaukset on valittu valmiiksi." };
     let empty = if groups.is_empty() { "<p class=done>Ei mitään tässä.</p>" } else { "" };
-    shell("ryhmät", &line, &format!("{banner}{tabs}<p class=meta>{hint}</p>{msg}{empty}{body}"), "/ryhmat")
+    shell("ryhmät", &line, &format!("{banner}{tabs}<p class=meta>{hint}</p>{msg}{empty}{datalist}{body}"), "/ryhmat")
 }
 
 /// Applies one answer to every ticked crop of a group. The form repeats `id`, so it is parsed by hand.
 async fn bulk(State(app): State<Shared>, body: Bytes) -> Response {
-    let (mut ids, mut value, mut text, mut back) = (Vec::new(), String::new(), None, "/ryhmat".to_string());
+    let (mut ids, mut value, mut text, mut back, mut pick) = (Vec::new(), String::new(), None, "/ryhmat".to_string(), String::new());
     for (k, v) in form_urlencoded::parse(&body) {
         match k.as_ref() {
             "id" => ids.push(v.into_owned()),
             "answer" => value = v.into_owned(),
             "text" => text = Some(v.into_owned()),
+            "pick" => pick = v.into_owned(),
             "back" if v.starts_with("/ryhmat") => back = v.into_owned(), // only ever back to this page
             _ => {}
         }
@@ -373,6 +386,13 @@ async fn bulk(State(app): State<Shared>, body: Bytes) -> Response {
     let to = |m: &str| Redirect::to(&format!("{back}{sep}msg={}", url_enc(m))).into_response();
     if ids.is_empty() {
         return to("Mitään ei ollut valittuna.");
+    }
+    if value == "pick" {
+        // the value comes from the request: resolve() only accepts menu birds and names on BirdLife's list
+        if pick.is_empty() {
+            return to("Valitse laji pudotusvalikosta.");
+        }
+        value = format!("sp:{pick}");
     }
     let answer = match resolve(&app, &value, text).await {
         Ok(a) => a,
