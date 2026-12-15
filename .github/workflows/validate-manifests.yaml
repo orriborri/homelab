@@ -28,7 +28,7 @@ jobs:
 
       # Scans only the commits in this push or PR; older history has known leaks
       - name: Scan new commits for credentials
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
