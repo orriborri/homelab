@@ -2,6 +2,9 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: second-brain-initialize-v1
+  annotations:
+    # Jobs are immutable; let Flux recreate this one when its image changes.
+    kustomize.toolkit.fluxcd.io/force: enabled
 spec:
   backoffLimit: 3
   template:
