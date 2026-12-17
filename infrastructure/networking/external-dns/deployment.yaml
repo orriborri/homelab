@@ -36,6 +36,10 @@ spec:
             - name: CF_API_TOKEN
               value: ${EXTERNAL_DNS_CLOUDFLARE_API_TOKEN}
           resources:
+            # Request below the limit: it used 1m CPU, and a request equal to the limit reserved 500m.
+            requests:
+              cpu: 20m
+              memory: 64Mi
             limits:
               memory: 512Mi
               cpu: 500m
