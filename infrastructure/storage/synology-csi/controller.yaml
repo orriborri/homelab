@@ -92,6 +92,12 @@ spec:
               add: ["SYS_ADMIN"]
             allowPrivilegeEscalation: true
           image: registry.k8s.io/sig-storage/csi-provisioner:v6.4.1@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
           args:
             - --timeout=60s
             - --csi-address=$(ADDRESS)
@@ -110,6 +116,12 @@ spec:
               add: ["SYS_ADMIN"]
             allowPrivilegeEscalation: true
           image: registry.k8s.io/sig-storage/csi-attacher:v4.13.1@sha256:b398d0f5a30202b5261412023b24057bc5a493d8b2b5dad25ebf5c89966e1559
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
           args:
             - --v=5
             - --csi-address=$(ADDRESS)
@@ -127,6 +139,12 @@ spec:
               add: ["SYS_ADMIN"]
             allowPrivilegeEscalation: true
           image: registry.k8s.io/sig-storage/csi-resizer:v2.3.1@sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc
+          resources:
+            requests:
+              cpu: 10m
+              memory: 48Mi
+            limits:
+              memory: 96Mi
           args:
             - --v=5
             - --csi-address=$(ADDRESS)
@@ -144,6 +162,12 @@ spec:
               add: ["SYS_ADMIN"]
             allowPrivilegeEscalation: true
           image: ghcr.io/zebernst/synology-csi:v1.2.0@sha256:6e6fbf9502e5ab3ef38d1f6c4c65ea65297b3fd38fe9cdaa6d1673e64b298855
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 32Mi
           args:
             - --nodeid=NotUsed
             - --endpoint=$(CSI_ENDPOINT)
