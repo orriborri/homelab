@@ -14,12 +14,3 @@ spec:
         kind: HelmRepository
         name: reloader
         namespace: flux-system
-  values:
-    reloader:
-      deployment:
-        resources:
-          requests:
-            cpu: 10m
-            memory: 48Mi
-          limits:
-            memory: 96Mi
