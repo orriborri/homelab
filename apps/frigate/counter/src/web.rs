@@ -597,6 +597,7 @@ main{{padding:16px;max-width:1100px;margin:auto}}
 button{{font:inherit;padding:8px 10px;border:1px solid #cfcfca;border-radius:8px;background:#fff;cursor:pointer;text-align:left}}
 button:hover{{border-color:#257de0}}
 kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padding:0 4px;margin-right:6px}}
+@media (hover:none){{kbd{{display:none}}}}
 .special,.other{{display:flex;gap:6px;margin-top:10px}} input[name=text]{{flex:1;min-width:140px;font:inherit;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
 .suggest{{margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#666}}
 .top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#b26b00;font-size:13px}}
@@ -666,6 +667,13 @@ mod tests {
         assert_eq!(c.get("talitiainen"), Some(&1));
         assert_eq!(c.get("tuntematon"), Some(&1));
         assert_eq!(c.values().sum::<usize>(), 2, "the rejected detection is not a visit");
+    }
+
+    #[test]
+    fn key_hints_are_hidden_on_touch_screens() {
+        // the number-key shortcuts mean nothing on a phone, where nothing can hover
+        let html = shell("t", "", "", "/").0;
+        assert!(html.contains("@media (hover:none){kbd{display:none}}"));
     }
 
     #[test]
