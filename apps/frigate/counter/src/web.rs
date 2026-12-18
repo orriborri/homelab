@@ -249,7 +249,7 @@ async fn status(app: &Shared) -> (String, String) {
     let waiting = st.index.values().filter(|v| v.identification.is_none()).count();
     let list_note = if st.names.is_none() { " (lajilista ei ladattu: vapaata tekstiä ei tarkisteta)" } else { "" };
     let banner = if st.nas_ok { String::new() } else { "<div class=warn>NAS ei vastaa: uudet havainnot odottavat Frigatessa ja tallentuvat, kun NAS palaa.</div>".into() };
-    (format!("{waiting} tunnistamatta{list_note}"), banner)
+    (format!("{waiting} jonossa{list_note}"), banner)
 }
 
 async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<String> {
