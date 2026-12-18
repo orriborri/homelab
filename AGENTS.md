@@ -33,7 +33,12 @@ Use two-space YAML indentation and preserve nearby formatting. Prefer lowercase,
 
 ## Testing Guidelines
 
-Apps with source code (`apps/baby-monitor`, `apps/grocy-stocker`) have `npm test`, run on pull requests by the `app-tests` workflow. Manifests have no test framework or coverage target. Validate every changed Kustomization and review rendered resources, namespaces, storage settings, and substitutions. Local rendering does not perform Flux post-build substitution or SOPS decryption. For deployed changes, record Flux readiness and pod health; diagnostic manifests live in `debug/`.
+Apps with source code (`apps/baby-monitor`, `apps/grocy-stocker`) have `npm test`, and the bird service (`apps/frigate/counter`, Rust) has `cargo test`; all run on pull requests by the `app-tests` workflow. Manifests have no test framework or coverage target. Validate every changed Kustomization and review rendered resources, namespaces, storage settings, and substitutions. Local rendering does not perform Flux post-build substitution or SOPS decryption. For deployed changes, record Flux readiness and pod health; diagnostic manifests live in `debug/`.
+
+## Pointers
+
+- Bird service (`apps/frigate/counter`): read `docs/bird-service.md` before changing it or its UI. It covers the toolchain, the local demo, and the deploy pin.
+- Resource requests or limits: run `scripts/capacity.sh` before merging. A pod whose requests do not fit stays Pending and stalls the Flux rollout behind it.
 
 ## Commit & Pull Request Guidelines
 
