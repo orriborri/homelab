@@ -3,13 +3,13 @@
 use crate::{influx_delete, influx_write, names, nas, store, Shared};
 use axum::{
     body::Bytes,
-    extract::{Form, Path, Query, State},
+    extract::{Form, Path, Query, RawQuery, State},
     http::{header, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Router,
 };
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use chrono_tz::Europe::Helsinki;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -138,9 +138,22 @@ async fn apply(app: &Shared, id: &str, answer: Answer) -> Result<(), String> {
 
 // ---------- one at a time ----------
 
-async fn next(State(app): State<Shared>) -> Html<String> {
-    let newest_unknown = app.state.lock().await.index.values().filter(|v| v.identification.is_none()).max_by_key(|v| v.arrival).cloned();
-    page(&app, newest_unknown.as_ref(), None).await
+async fn next(State(app): State<Shared>, RawQuery(raw): RawQuery) -> Html<String> {
+    // read leniently: a malformed query just shows no "saved" line instead of a 400
+    let saved_id = raw.and_then(|r| form_urlencoded::parse(r.as_bytes()).find(|(k, _)| k == "saved").map(|(_, v)| v.into_owned()));
+    let (newest_unknown, saved) = {
+        let st = app.state.lock().await;
+        (
+            st.index.values().filter(|v| v.identification.is_none()).max_by_key(|v| v.arrival).cloned(),
+            saved_id.as_ref().and_then(|id| st.index.get(id)).map(saved_note),
+        )
+    };
+    page(&app, newest_unknown.as_ref(), saved).await
+}
+
+/// The line after a save: what was saved and a button back to that visit. Everything is escaped.
+fn saved_note(v: &Visit) -> String {
+    format!("Tallennettu: <b>{}</b> <a class=fix href=\"/visit/{}\">korjaa</a>", esc(&answer_text(v)), url_enc(&v.id))
 }
 
 async fn one(State(app): State<Shared>, Path(id): Path<String>) -> Response {
@@ -178,9 +191,25 @@ async fn identify(State(app): State<Shared>, Path(id): Path<String>, Form(c): Fo
         }
     };
     match apply(&app, &id, answer).await {
-        Ok(()) => Redirect::to("/").into_response(),
+        Ok(()) => Redirect::to(&format!("/?saved={}", url_enc(&id))).into_response(),
         Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
     }
+}
+
+/// Counts for the menu order: the 30 days before today (Helsinki time). Today's answers are left
+/// out, so the order only changes at midnight and never moves while someone is labelling.
+fn menu_counts<'a>(visits: impl Iterator<Item = &'a Visit>) -> BTreeMap<String, usize> {
+    let midnight = Utc::now().with_timezone(&Helsinki).date_naive().and_hms_opt(0, 0, 0).expect("midnight exists");
+    let today = Helsinki.from_local_datetime(&midnight).earliest().map_or_else(Utc::now, |t| t.with_timezone(&Utc));
+    counts_since(visits.filter(|v| v.arrival < today), today - chrono::Duration::days(30))
+}
+
+/// The 24 menu birds, the most common in the last 30 days first; ties keep the fixed order.
+/// The first nine get the 1-9 keys, so the keys follow the birds that actually visit.
+fn menu_by_use(counts: &BTreeMap<String, usize>) -> Vec<(&'static str, &'static str)> {
+    let mut menu = names::MENU.to_vec();
+    menu.sort_by_key(|(fi, _)| std::cmp::Reverse(counts.get(*fi).copied().unwrap_or(0)));
+    menu
 }
 
 /// The model's top 3 with its own probability; the first is pre-selected (Enter accepts it).
@@ -188,14 +217,17 @@ fn suggestion_html(v: &Visit) -> String {
     let Some(s) = v.suggestion.as_ref().filter(|s| !s.guesses.is_empty()) else {
         return "<p class=suggest>Ei ehdotusta vielä.</p>".into();
     };
+    // only a guess worth trusting is highlighted and answered by Enter; a 6 % "not a bird" is not
+    let strong = s.guesses[0].p >= 0.2;
     let buttons: String = s
         .guesses
         .iter()
         .enumerate()
         .map(|(i, g)| {
             let value = if g.finnish == crate::model::NOT_A_BIRD { "not_a_bird".to_string() } else { format!("sp:{}", esc(&g.finnish)) };
-            let (class, key) = if i == 0 { (" class=top", " data-key=Enter") } else { ("", "") };
-            format!("<button name=answer value=\"{value}\"{class}{key}>{}{} <span class=p>{}</span></button>", if i == 0 { "<kbd>⏎</kbd>" } else { "" }, esc(&g.finnish), pct(g.p))
+            let top = i == 0 && strong;
+            let (class, key) = if top { (" class=top", " data-key=Enter") } else { ("", "") };
+            format!("<button name=answer value=\"{value}\"{class}{key}>{}{} <span class=p>{}</span></button>", if top { "<kbd>⏎</kbd>" } else { "" }, esc(&g.finnish), pct(g.p))
         })
         .collect();
     let unsure = if s.guesses[0].p < 0.3 { "<span class=unsure>malli on epävarma</span>" } else { "" };
@@ -217,7 +249,7 @@ async fn status(app: &Shared) -> (String, String) {
     let waiting = st.index.values().filter(|v| v.identification.is_none()).count();
     let list_note = if st.names.is_none() { " (lajilista ei ladattu: vapaata tekstiä ei tarkisteta)" } else { "" };
     let banner = if st.nas_ok { String::new() } else { "<div class=warn>NAS ei vastaa: uudet havainnot odottavat Frigatessa ja tallentuvat, kun NAS palaa.</div>".into() };
-    (format!("{waiting} odottaa{list_note}"), banner)
+    (format!("{waiting} tunnistamatta{list_note}"), banner)
 }
 
 async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<String> {
@@ -232,12 +264,17 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
             .collect()
     };
     let (line, banner) = status(app).await;
+    let menu = {
+        let st = app.state.lock().await;
+        menu_by_use(&menu_counts(st.index.values()))
+    };
+    let note = message.unwrap_or_default();
     let main = match v {
-        None => "<p class=done>Kaikki havainnot tunnistettu. 🎉</p>".to_string(),
+        None => format!("{}<p class=done>Kaikki havainnot tunnistettu. 🎉</p>", if note.is_empty() { String::new() } else { format!("<div class=notice>{note}</div>") }),
         Some(v) => {
             let when = v.arrival.with_timezone(&Helsinki).format("%-d.%-m. klo %H.%M.%S");
             let stay = v.departure.map(|d| format!(", {} s", (d - v.arrival).num_seconds())).unwrap_or_default();
-            let buttons: String = names::MENU
+            let buttons: String = menu
                 .iter()
                 .enumerate()
                 .map(|(i, (fi, _))| {
@@ -247,22 +284,23 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
                 .collect();
             format!(
                 r#"<div class=visit>
-  <img class=crop src="/crop/{id}" alt="lintu">
+  <img class=crop src="/crop/{id}" alt="Lintu ruokinnalla, {when}">
   <form method=post action="/identify/{id}">
-    <p class=meta>{when}{stay} · nykyinen vastaus: <b>{current}</b></p>
-    {msg}
+    <p class=meta>{when}{stay}{current}</p>
+    <div class=notice>{msg}</div>
     {suggest}
-    <div class=species>{buttons}</div>
     <div class=special>
       <button name=answer value=not_a_bird data-key=x><kbd>x</kbd>Ei lintu</button>
       <button name=answer value=unidentifiable data-key=u><kbd>u</kbd>Ei tunnistettava</button>
     </div>
-    <div class=other><input name=text placeholder="Muu laji…" autocomplete=off><button name=answer value=text>Tallenna</button></div>
+    <div class=species>{buttons}</div>
+    <div class=other><input name=text placeholder="Muu laji…" aria-label="Muu laji" autocomplete=off><button name=answer value=text>Tallenna</button></div>
   </form>
 </div>"#,
                 id = esc(&v.id),
-                current = esc(&answer_text(v)),
-                msg = message.map(|m| format!("<p class=hint>{m}</p>")).unwrap_or_default(),
+                // only a visit that already has an answer shows it; an unanswered one is just new
+                current = if v.identification.is_some() { format!(" · nykyinen vastaus: <b>{}</b>", esc(&answer_text(v))) } else { String::new() },
+                msg = note,
                 suggest = suggestion_html(v),
             )
         }
@@ -301,7 +339,8 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
 
     let back = format!("/ryhmat?tab={tab}");
     // every group offers the 24 menu birds as a dropdown; the free-text box autocompletes from the whole Finnish list
-    let pick: String = names::MENU.iter().map(|(fi, _)| format!("<option value=\"{0}\">{0}</option>", esc(fi))).collect();
+    let menu = menu_by_use(&menu_counts(app.state.lock().await.index.values()));
+    let pick: String = menu.iter().map(|(fi, _)| format!("<option value=\"{0}\">{0}</option>", esc(fi))).collect();
     let datalist: String = match app.state.lock().await.names.as_ref() {
         Some(list) => format!("<datalist id=lajit>{}</datalist>", list.keys().map(|n| format!("<option value=\"{}\">", esc(n))).collect::<String>()),
         None => String::new(),
@@ -433,7 +472,7 @@ fn counts_since<'a>(visits: impl Iterator<Item = &'a Visit>, since: chrono::Date
 }
 
 fn bar(n: usize, max: usize) -> String {
-    format!("<span class=bar style=\"width:{}px\"></span>", if max == 0 { 0 } else { (n * 220).div_ceil(max) })
+    format!("<span class=bar style=\"width:{}%\"></span>", if max == 0 { 0 } else { (n * 100).div_ceil(max) })
 }
 
 async fn stats(State(app): State<Shared>) -> Html<String> {
@@ -462,7 +501,7 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         .map(|(sp, n)| {
             let last = visits.iter().filter(|v| v.species_field().as_deref() == Some(sp.as_str())).map(|v| v.arrival).max();
             format!(
-                "<tr><td><a href=\"/kuvat?laji={}\">{}</a></td><td class=n>{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td><a href=\"/kuvat?laji={}\">{}</a></td><td class=n>{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td class=when>{}</td></tr>",
                 url_enc(sp),
                 esc(sp),
                 today.get(*sp).copied().unwrap_or(0),
@@ -498,7 +537,7 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         &line,
         &format!(
             r#"{banner}{tiles}
-<div class=card><h2>Lajit, 30 päivää</h2><table class=t><tr><th>Laji</th><th class=n>Tänään</th><th class=n>7 pv</th><th class=n>30 pv</th><th></th><th>Viimeksi</th></tr>{rows}</table></div>
+<div class=card><h2>Lajit, 30 päivää</h2><table class=t><tr><th>Laji</th><th class=n>Tänään</th><th class=n>7 pv</th><th class=n>30 pv</th><th></th><th class=when>Viimeksi</th></tr>{rows}</table></div>
 <div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class=t>{day_rows}</table></div>
 <div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2><table class=t>{hour_rows}</table></div>"#
         ),
@@ -586,22 +625,28 @@ fn shell(title: &str, status_line: &str, body: &str, active: &str) -> Html<Strin
 <title>Lintulauta – {title}</title>
 <style>
 body{{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f4f4f2;color:#191919}}
-header{{padding:10px 16px;background:#fff;border-bottom:1px solid #e3e3e0;display:flex;justify-content:space-between;gap:16px;align-items:center}}
-header nav a{{margin-right:14px;color:#666;text-decoration:none}} header nav a.on{{color:#191919;font-weight:600}}
+header{{padding:10px 16px;background:#fff;border-bottom:1px solid #e3e3e0;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:center}}
+header nav{{display:flex;flex-wrap:wrap;gap:4px 14px}} header nav a{{color:#666;text-decoration:none;white-space:nowrap}} header nav a.on{{color:#191919;font-weight:600}}
+header>span{{color:#666;white-space:nowrap}}
 main{{padding:16px;max-width:1100px;margin:auto}}
 .warn{{background:#fff3e0;border:1px solid #b26b00;color:#7a4a00;padding:8px 12px;border-radius:8px;margin-bottom:12px}}
 .visit{{display:grid;grid-template-columns:minmax(240px,420px) 1fr;gap:20px;align-items:start}}
 @media (max-width:700px){{.visit{{grid-template-columns:1fr}}}}
 .crop{{width:100%;border-radius:10px;background:#ddd}}
+@media (max-width:700px){{.crop{{max-height:42vh;max-height:42dvh;object-fit:contain;background:none}}}}
 .species{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:6px}}
-button{{font:inherit;padding:8px 10px;border:1px solid #cfcfca;border-radius:8px;background:#fff;cursor:pointer;text-align:left}}
+button{{font:inherit;padding:8px 10px;border:1px solid #8c8c88;border-radius:8px;background:#fff;cursor:pointer;text-align:left}}
 button:hover{{border-color:#257de0}}
 kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padding:0 4px;margin-right:6px}}
-@media (hover:none){{kbd{{display:none}}}}
-.special,.other{{display:flex;gap:6px;margin-top:10px}} input[name=text]{{flex:1;min-width:140px;font:inherit;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
+@media (hover:none) and (pointer:coarse){{kbd{{display:none}}}}
+button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid #257de0;outline-offset:2px}}
+@media (pointer:coarse){{button{{min-height:44px}}}}
+.special,.other{{display:flex;gap:6px;margin-top:10px}} .special{{margin-bottom:16px}} .special button{{flex:1;background:#eceae4;border-style:dashed}} input[name=text]{{flex:1;min-width:140px;font:inherit;font-size:16px;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
 .suggest{{margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#666}}
-.top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#b26b00;font-size:13px}}
-.meta{{color:#666;margin:0 0 10px}} .hint{{background:#e8f1fc;padding:8px;border-radius:8px}} .done{{font-size:20px}}
+.top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#8a5200;font-size:13px}}
+.meta{{color:#666;margin:0 0 10px}} .hint{{background:#e8f1fc;padding:8px;border-radius:8px}}
+.notice{{min-height:44px;margin:0 0 8px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;background:#e8f1fc;border-radius:8px;padding:0 10px}} .notice:empty{{background:none}}
+.notice a.fix{{display:inline-block;padding:8px 14px;border:1px solid #257de0;border-radius:8px;background:#fff;color:#1b5fb0;text-decoration:none;font-weight:600}} .done{{font-size:20px}}
 .recent{{display:flex;gap:8px;overflow-x:auto;margin-top:24px;padding-top:12px;border-top:1px solid #e3e3e0}}
 .recent a{{text-decoration:none;color:#191919;font-size:12px;text-align:center;width:90px;flex:none}}
 .recent img{{width:90px;height:90px;object-fit:cover;border-radius:8px;display:block}}
@@ -617,16 +662,18 @@ kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padd
 .actions{{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;color:#666}}
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}}
 .tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
-.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px}} .card h2{{font-size:16px;margin:0 0 8px}}
-table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px}} .t td.n{{text-align:right}}
-.bar{{display:inline-block;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
+.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}} .card h2{{font-size:16px;margin:0 0 8px}}
+table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}}
+.bar{{display:inline-block;max-width:100%;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
 .filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #cfcfca;border-radius:8px}}
 .gal{{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}} .gal a{{text-decoration:none;color:#191919;font-size:12px}} .gal img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}} .gal span{{color:#666}}
 .pager{{display:flex;gap:12px;margin-top:12px}}
+@media (max-width:700px){{.t .when{{display:none}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
 </style></head><body>
 <header><nav>{nav}</nav><span>{status_line}</span></header>
 <main>{body}</main>
 <script>
+if (location.search.startsWith("?saved=")) history.replaceState(null, "", "/");
 document.addEventListener("keydown", e => {{
   if (e.target.closest("input[name=text]")) {{
     // Enter in a text box saves that text, not the pre-selected suggestion
@@ -670,10 +717,89 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_follows_use_and_keeps_all_birds() {
+        let counts: BTreeMap<String, usize> = [("mustarastas", 180), ("talitiainen", 368), ("viherpeippo", 81)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let menu = menu_by_use(&counts);
+        let top: Vec<&str> = menu.iter().take(3).map(|(f, _)| *f).collect();
+        assert_eq!(top, ["talitiainen", "mustarastas", "viherpeippo"]);
+        assert_eq!(menu.len(), names::MENU.len(), "no bird is lost");
+        // birds with no visits keep their fixed order after the used ones
+        let rest: Vec<&str> = menu.iter().skip(3).map(|(f, _)| *f).collect();
+        let fixed: Vec<&str> = names::MENU.iter().map(|(f, _)| *f).filter(|f| !top.contains(f)).collect();
+        assert_eq!(rest, fixed);
+        assert_eq!(menu_by_use(&BTreeMap::new()), names::MENU.to_vec(), "no data keeps the fixed order");
+    }
+
+    fn visit_at(id: &str, arrival: chrono::DateTime<Utc>, answer: Option<Answer>) -> Visit {
+        let mut v = Visit { id: id.into(), camera: "feeder".into(), arrival, departure: None, score: None, bbox: None, identification: None, history: vec![], suggestion: None };
+        if let Some(a) = answer {
+            v.identify(a, Utc::now());
+        }
+        v
+    }
+
+    fn species(f: &str) -> Option<Answer> {
+        Some(Answer::Species { finnish: f.into(), scientific: None })
+    }
+
+    #[test]
+    fn the_menu_order_ignores_today_so_it_holds_still_while_labelling() {
+        let now = Utc::now();
+        let vs = [
+            visit_at("old1", now - chrono::Duration::days(3), species("mustarastas")),
+            visit_at("old2", now - chrono::Duration::days(4), species("mustarastas")),
+            visit_at("old3", now - chrono::Duration::days(5), species("talitiainen")),
+            visit_at("today", now, species("talitiainen")),
+            visit_at("ancient", now - chrono::Duration::days(60), species("talitiainen")),
+        ];
+        let c = menu_counts(vs.iter());
+        assert_eq!(c.get("mustarastas"), Some(&2));
+        assert_eq!(c.get("talitiainen"), Some(&1), "today's and the 60-day-old answer are left out");
+    }
+
+    #[test]
+    fn the_saved_line_escapes_hostile_input() {
+        let v = visit_at("a&b#<script>", Utc::now(), Some(Answer::Species { finnish: "<img src=x onerror=alert(1)>".into(), scientific: None }));
+        let note = saved_note(&v);
+        assert!(!note.contains("<script>") && !note.contains("<img"), "{note}");
+        assert!(note.contains("/visit/a%26b%23%3Cscript%3E"), "the id is URL-encoded in the link: {note}");
+        assert!(note.contains("korjaa"));
+    }
+
+    #[test]
+    fn a_weak_top_guess_is_not_preselected() {
+        let g = |f: &str, p: f64| store::Guess { finnish: f.into(), scientific: String::new(), p };
+        let with = |guesses: Vec<store::Guess>| {
+            let mut v = visit_at("a", Utc::now(), None);
+            v.suggestion = Some(store::Suggestion { model: "m".into(), at: Utc::now(), guesses });
+            suggestion_html(&v)
+        };
+        let weak = with(vec![g("ei lintu", 0.06), g("harakka", 0.01)]);
+        assert!(!weak.contains("class=top") && !weak.contains("data-key=Enter"), "{weak}");
+        let strong = with(vec![g("talitiainen", 0.8), g("sinitiainen", 0.1)]);
+        assert!(strong.contains("class=top") && strong.contains("data-key=Enter"), "{strong}");
+    }
+
+    #[test]
+    fn bars_scale_to_their_cell() {
+        assert!(bar(5, 10).contains("width:50%"));
+        assert!(bar(10, 10).contains("width:100%"));
+        assert!(bar(0, 0).contains("width:0%"));
+    }
+
+    #[test]
+    fn phone_layout_rules_are_in_the_stylesheet() {
+        let html = shell("t", "", "", "/").0;
+        for rule in ["@media (pointer:coarse){button{min-height:44px}}", ".t .when{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
+            assert!(html.contains(rule), "missing {rule}");
+        }
+    }
+
+    #[test]
     fn key_hints_are_hidden_on_touch_screens() {
         // the number-key shortcuts mean nothing on a phone, where nothing can hover
         let html = shell("t", "", "", "/").0;
-        assert!(html.contains("@media (hover:none){kbd{display:none}}"));
+        assert!(html.contains("@media (hover:none) and (pointer:coarse){kbd{display:none}}"));
     }
 
     #[test]
