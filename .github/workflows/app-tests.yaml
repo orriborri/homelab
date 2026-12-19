@@ -6,6 +6,7 @@ on:
       - .github/workflows/app-tests.yaml
       - apps/baby-monitor/**
       - apps/grocy-stocker/**
+      - apps/frigate/counter/**
 
 permissions:
   contents: read
@@ -27,3 +28,13 @@ jobs:
         run: if [ -f apps/${{ matrix.app }}/package-lock.json ]; then npm ci --prefix apps/${{ matrix.app }}; fi
       - name: Test
         run: npm test --prefix apps/${{ matrix.app }}
+
+  # The bird service is Rust. Its tests also run in bird-counter-image after a merge to main,
+  # which is too late to stop a broken change from merging.
+  bird-counter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test --manifest-path apps/frigate/counter/Cargo.toml

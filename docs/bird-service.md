@@ -1,0 +1,29 @@
+# Bird service
+
+The feeder's identification pages (birds.orriborri.com): Frigate crops visits, a model suggests species, a person labels them. Rust (axum). Source in `apps/frigate/counter/` (the folder is named for the old counter, not "bird"); every page is built in `src/web.rs` and every page shares `shell()` and its stylesheet.
+
+## Run and test
+
+- Tests: `cargo test --manifest-path apps/frigate/counter/Cargo.toml`. They run on pull requests (`app-tests`) and again before the image is built (`bird-counter-image`).
+- The default Rust can be older than `Cargo.lock` needs ("requires rustc 1.9x"). Use a newer installed toolchain: `RUSTUP_TOOLCHAIN=1.100.1 cargo test ...` (`rustup toolchain list`).
+- The stylesheet and HTML are `format!` strings: CSS and JS braces are doubled (`{{ }}`).
+
+## See the page with real data shapes
+
+`apps/frigate/counter/demo/run.sh` starts the service on 146 generated visits, without the NAS, InfluxDB, Frigate or the model, at http://127.0.0.1:8099. Visits for the last 29 days make the species ordering real; today has three waiting visits (a strong guess, a weak guess, none). Saving an answer works, so the "Tallennettu" flow can be driven end to end. An unreachable Frigate raises the "NAS ei vastaa" banner: that is the sync loop treating any failure as a NAS failure, not a demo fault.
+
+Check a change at phone size (412 px wide) as well as desktop: header height, buttons 44 px high, no horizontal overflow on `/tilastot`.
+
+## Deploy
+
+Merging a change under `apps/frigate/counter/` builds an image (`bird-counter-image`, tagged with the commit). It is not live until its pin in `apps/frigate/frigate.yaml` is bumped to `ghcr.io/orriborri/homelab-bird-counter:<commit>@sha256:<digest>`. The digest is the last line of the run's "Publish image" step (`gh run view <run> --log | grep 'homelab-bird-counter@sha256'`). Open the bump as its own PR (`chore(birds): deploy ...`), then check `kubectl rollout status deploy/bird-service`.
+
+The image is built from `main`, so it carries whatever dependency updates have landed since the last pin.
+
+## Small birds stop appearing
+
+Check the camera framing before the threshold. Frigate's motion filter (`contour_area` in `apps/frigate/frigate.yaml`) is tuned for one framing: 25 suits the 3x-zoomed phone view of 12 Dec, where a tit gives about 80 px of motion. If the phone zooms out or moves, small birds fall under it while large ones (blackbird) still pass.
+
+`scripts/bird-framing.py` prints per day the event count and how large birds look. A count that collapses on one day while the median box shrinks points at the framing, not at the birds. On 2026-12-15 around 12:45 a blackbird's box went from a median 5.2 % of the frame to 1.2 % and the small birds disappeared. Restore the zoom: a bigger bird also gives a crop large enough to identify. Lowering `contour_area` only tracks the small birds as tiny crops.
+
+The script reads Frigate through a port-forward: `NIX_PATH=nixpkgs=flake:nixpkgs nix-shell --run 'kubectl port-forward svc/frigate 15000:80 -n default'`.
