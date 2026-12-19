@@ -3,7 +3,7 @@ Description=Bird feeder webcam as RTSP (mediamtx + ffmpeg)
 
 [Container]
 ContainerName=feeder-cam
-Image=docker.io/bluenviron/mediamtx:latest-ffmpeg
+Image=docker.io/bluenviron/mediamtx:latest-ffmpeg@sha256:60dfca38d79bdf40b608011396ef4f0ed8435c8d5419d99776dee0d0964d180e
 Network=host
 AddDevice=/dev/video0
 Volume=/etc/mediamtx/mediamtx.yml:/mediamtx.yml:ro,Z
