@@ -1,4 +1,4 @@
-FROM rust:1-slim-bookworm@sha256:647c190e8addc42cc624222b3d676c87bde33d8637c7564df50b9513593df575 AS builder
+FROM rust:1-slim-bookworm@sha256:5419b3197ea2d9fb5bb9ca5c1fcf7d66b8617a0867d71cd4afde89b228aefff0 AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends git pkg-config libssl-dev protobuf-compiler libprotobuf-dev ca-certificates curl && rm -rf /var/lib/apt/lists/*
 ARG CARGO_BUILD_JOBS=2
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
