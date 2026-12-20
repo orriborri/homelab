@@ -1,6 +1,8 @@
-//! Suggestions: the iNaturalist bird classifier (release `bird-model-v1`), limited to Finnish species.
+//! Suggestions: the iNaturalist bird classifier (release `bird-model-v1`), limited to Finnish species,
+//! or a last layer retrained nightly on our answers (`train.rs`) reading the same model's features.
 use crate::names::Names;
 use crate::store::Guess;
+use crate::train::Head;
 use std::{collections::BTreeMap, sync::Arc};
 use tract_onnx::prelude::*;
 
@@ -21,6 +23,8 @@ const ALIASES: &[(&str, &str)] = &[
 ];
 
 pub const NOT_A_BIRD: &str = "ei lintu";
+/// The 1280 pooled features the iNat model's last layer reads.
+const FEATURES: &str = "Reshape__93:0";
 
 pub struct Classifier {
     plan: Plan,
@@ -30,24 +34,26 @@ pub struct Classifier {
 
 impl Classifier {
     pub fn load(model: &str, labels: &str) -> anyhow::Result<Self> {
-        let plan = tract_onnx::onnx().model_for_path(model)?.into_optimized()?.into_runnable()?;
+        let plan = tract_onnx::onnx().model_for_path(model)?.with_outputs_by_name(["prediction", FEATURES])?.into_optimized()?.into_runnable()?;
         let labels = std::fs::read_to_string(labels)?.lines().map(|l| l.split(" (").next().unwrap_or(l).trim().to_string()).collect();
         Ok(Self { plan, labels })
     }
 
-    /// Raw model belief per output (0..1).
-    fn scores(&self, jpg: &[u8]) -> anyhow::Result<Vec<f64>> {
+    /// The iNat model's top 3 and the features a retrained head reads.
+    pub fn run(&self, jpg: &[u8], names: &Names) -> anyhow::Result<(Vec<Guess>, Vec<f32>)> {
         let img = image::load_from_memory(jpg)?.to_rgb8();
         let img = image::imageops::resize(&img, 224, 224, image::imageops::FilterType::Triangle);
         let input: Tensor = tract_ndarray::Array4::from_shape_fn((1, 224, 224, 3), |(_, y, x, c)| img[(x as u32, y as u32)][c]).into();
         let out = self.plan.run(tvec!(input.into()))?;
-        let out = out[0].cast_to::<f32>()?.into_owned();
-        Ok(out.to_plain_array_view::<f32>()?.iter().map(|v| *v as f64 / 255.0).collect())
+        let scores = out[0].cast_to::<f32>()?.to_plain_array_view::<f32>()?.iter().map(|v| *v as f64 / 255.0).collect::<Vec<_>>();
+        let features = out[1].cast_to::<f32>()?.to_plain_array_view::<f32>()?.iter().copied().collect();
+        Ok((top3(&self.labels, &scores, names), features))
     }
 
-    /// Top 3 guesses among Finnish species (and "not a bird"), with the model's own probability.
-    pub fn suggest(&self, jpg: &[u8], names: &Names) -> anyhow::Result<Vec<Guess>> {
-        Ok(top3(&self.labels, &self.scores(jpg)?, names))
+    /// Top 3 guesses among Finnish species (and "not a bird"), from the retrained head when there is one.
+    pub fn suggest(&self, jpg: &[u8], names: &Names, head: Option<&Head>) -> anyhow::Result<Vec<Guess>> {
+        let (inat, features) = self.run(jpg, names)?;
+        Ok(head.map_or(inat, |h| h.top3(&features)))
     }
 }
 

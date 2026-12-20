@@ -27,3 +27,13 @@ Check the camera framing before the threshold. Frigate's motion filter (`contour
 `scripts/bird-framing.py` prints per day the event count and how large birds look. A count that collapses on one day while the median box shrinks points at the framing, not at the birds. On 2026-12-15 around 12:45 a blackbird's box went from a median 5.2 % of the frame to 1.2 % and the small birds disappeared. Restore the zoom: a bigger bird also gives a crop large enough to identify. Lowering `contour_area` only tracks the small birds as tiny crops.
 
 The script reads Frigate through a port-forward: `NIX_PATH=nixpkgs=flake:nixpkgs nix-shell --run 'kubectl port-forward svc/frigate 15000:80 -n default'`.
+
+## Nightly retraining
+
+Every night after 03:00 Helsinki time (or soon after a start, if that night's run is missing) the service trains a new last layer for the iNat model on every answered crop (`src/train.rs`). It uses the iNat model's 1280 pooled features and runs inside the service: there is no separate job and no file to publish. The candidate, the model in use and the plain iNat model are each scored on the answers the model in use has not learned from yet. The candidate is scored with a day held out at a time, because the crops of one bird on one day are near-duplicates. The best first-guess score wins, and a tie goes to the newer model. Waiting visits then get new suggestions from the winner. Answered visits keep theirs, for the Grafana accuracy panels.
+
+Results live next to the day folders on the NAS: `models/live.json` holds the trained head in use (no file means iNat is in use) and `models/runs.json` holds every night's scores. `/tilastot` shows both. Delete `models/live.json` and restart to go back to iNat.
+
+A trained model can only suggest species that have answers: a new visitor gets one of the known ones until it has been answered and the next night has run.
+
+First run, on 2026-12-20's 705 answers: iNat 48 % first guess (74 % in its top 3), retrained 89 % (98 %).
