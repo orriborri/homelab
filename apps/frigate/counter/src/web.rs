@@ -531,6 +531,10 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         .collect();
     let hmax = hours.iter().copied().max().unwrap_or(0);
     let hour_rows: String = hours.iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("<tr><td>klo {h:02}</td><td class=n>{n}</td><td>{}</td></tr>", bar(*n, hmax))).collect();
+    let model = {
+        let st = app.state.lock().await;
+        model_card(st.live.as_ref().map_or(crate::train::INAT, |h| &h.name), &st.runs)
+    };
     let (line, banner) = status(&app).await;
     shell(
         "tilastot",
@@ -539,9 +543,43 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
             r#"{banner}{tiles}
 <div class=card><h2>Lajit, 30 päivää</h2><table class=t><tr><th>Laji</th><th class=n>Tänään</th><th class=n>7 pv</th><th class=n>30 pv</th><th></th><th class=when>Viimeksi</th></tr>{rows}</table></div>
 <div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class=t>{day_rows}</table></div>
-<div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2><table class=t>{hour_rows}</table></div>"#
+<div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2><table class=t>{hour_rows}</table></div>
+{model}"#
         ),
         "/tilastot",
+    )
+}
+
+/// The nightly training: which model suggests now, and how each candidate scored, newest night first.
+fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
+    let rows: String = runs
+        .iter()
+        .rev()
+        .take(14)
+        .map(|r| {
+            let scores: String = r
+                .scores
+                .iter()
+                .map(|s| {
+                    let t = format!("{} {} / {}", esc(&s.model), pct(s.top1), pct(s.top3));
+                    if s.model == r.chosen { format!("<b>{t}</b><br>") } else { format!("{t}<br>") }
+                })
+                .collect();
+            let scores = if scores.is_empty() { "ei uusia vastauksia, malli ennallaan".into() } else { scores };
+            format!(
+                "<tr><td>{}<br><span class=meta>{} / {}</span></td><td>{scores}</td></tr>",
+                r.at.with_timezone(&Helsinki).format("%-d.%-m."),
+                r.tested,
+                r.answers
+            )
+        })
+        .collect();
+    let rows = if rows.is_empty() { "<tr><td colspan=2>Ei vielä opetettu: ensimmäinen kierros ajetaan klo 3 jälkeen.</td></tr>".into() } else { rows };
+    format!(
+        r#"<div class=card><h2>Tunnistusmalli</h2><p>Ehdotukset tekee nyt <b>{}</b>. Joka yö opetetaan uusi malli kaikilla vastauksilla. Se otetaan käyttöön, jos se osuu vähintään yhtä usein oikeaan kuin nykyinen niissä vastauksissa, joita nykyinen ei ole vielä nähnyt.</p>
+<p class=meta>Yön alla: testatut / kaikki vastaukset. Prosentit: oikea laji ensimmäisenä / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</p>
+<table class=t><tr><th>Yö</th><th>Mallit</th></tr>{rows}</table></div>"#,
+        esc(live)
     )
 }
 

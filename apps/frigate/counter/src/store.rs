@@ -1,5 +1,6 @@
 //! Visits on the NAS: one crop (`.jpg`) and one record (`.json`) per detection.
 //! The JSON files are the source of truth; everything else (InfluxDB) is rebuilt from them.
+use crate::train::{Head, Run};
 use chrono::{DateTime, Utc};
 use chrono_tz::Europe::Helsinki;
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,7 @@ pub fn load(dir: &Path) -> anyhow::Result<(Index, Restore)> {
     }
     for day in std::fs::read_dir(dir)? {
         let day = day?.path();
-        if !day.is_dir() {
+        if !day.is_dir() || day.ends_with(MODELS) {
             continue;
         }
         for f in std::fs::read_dir(&day)? {
@@ -139,6 +140,36 @@ pub fn save(dir: &Path, visit: &Visit, crop: Option<&[u8]>) -> anyhow::Result<()
         write_atomic(&file(dir, visit, "jpg"), jpg)?;
     }
     Ok(write_atomic(&json, &serde_json::to_vec_pretty(visit)?)?)
+}
+
+/// Nightly training, next to the day folders: the head in use (`live.json`, absent while the iNat
+/// model is in use) and every night's scores (`runs.json`).
+const MODELS: &str = "models";
+
+pub fn load_models(dir: &Path) -> anyhow::Result<(Option<Head>, Vec<Run>)> {
+    let read = |f: &str| -> anyhow::Result<Option<Vec<u8>>> {
+        match std::fs::read(dir.join(MODELS).join(f)) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let live = read("live.json")?.map(|b| serde_json::from_slice(&b)).transpose()?;
+    let runs = read("runs.json")?.map(|b| serde_json::from_slice(&b)).transpose()?.unwrap_or_default();
+    Ok((live, runs))
+}
+
+pub fn save_models(dir: &Path, live: Option<&Head>, runs: &[Run]) -> anyhow::Result<()> {
+    let d = dir.join(MODELS);
+    std::fs::create_dir_all(&d)?;
+    match live {
+        Some(h) => write_atomic(&d.join("live.json"), &serde_json::to_vec(h)?)?,
+        None => match std::fs::remove_file(d.join("live.json")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        },
+    }
+    Ok(write_atomic(&d.join("runs.json"), &serde_json::to_vec_pretty(runs)?)?)
 }
 
 pub fn crop_path(dir: &Path, visit: &Visit) -> PathBuf {
@@ -213,8 +244,9 @@ mod tests {
         w.id = "1797165835.9-zz".into();
         save(&dir, &v, Some(b"jpg")).unwrap();
         save(&dir, &w, Some(b"jpg2")).unwrap();
+        save_models(&dir, None, &[]).unwrap();
         let (index, _) = load(&dir).unwrap();
-        assert_eq!(index.len(), 2);
+        assert_eq!(index.len(), 2, "the models folder holds no visits");
         assert_eq!(index[&v.id].arrival, v.arrival);
         assert_eq!(std::fs::read(crop_path(&dir, &v)).unwrap(), b"jpg");
         assert_eq!(std::fs::read(crop_path(&dir, &w)).unwrap(), b"jpg2");

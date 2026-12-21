@@ -3,6 +3,7 @@
 mod model;
 mod names;
 mod store;
+mod train;
 mod web;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -28,6 +29,9 @@ pub struct State {
     pub names_failed: bool,
     /// Answers to put back on visits the sync fetches again (see `store::load`, `influx_answers`).
     pub restore: store::Restore,
+    /// The retrained head suggestions come from; None means the iNat model's own guesses.
+    pub live: Option<Arc<train::Head>>,
+    pub runs: Vec<train::Run>,
 }
 
 pub struct App {
@@ -66,6 +70,11 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     println!("loaded {} visits", index.len());
+    let data = cfg.data.clone();
+    let (live, runs) = nas(move || store::load_models(&data)).await.unwrap_or_else(|e| {
+        eprintln!("models not readable, suggesting with iNat: {e}");
+        (None, vec![])
+    });
     let classifier = match model::Classifier::load(&env("MODEL", "/model/bird_float.onnx"), &env("MODEL_LABELS", "/model/inat_bird_labels.txt")) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
@@ -76,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false, restore: store::Restore::new() }),
+        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false, restore: store::Restore::new(), live: live.map(Arc::new), runs }),
         classifier,
         write: Mutex::new(()),
     });
@@ -107,6 +116,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(sync_loop(app.clone()));
     tokio::spawn(names_loop(app.clone()));
     tokio::spawn(suggest_loop(app.clone()));
+    tokio::spawn(train_loop(app.clone()));
     let listener = tokio::net::TcpListener::bind(env("LISTEN", "0.0.0.0:8080")).await?;
     axum::serve(listener, web::router(app)).await?;
     Ok(())
@@ -141,17 +151,18 @@ async fn suggest_loop(app: Shared) {
     let Some(classifier) = app.classifier.clone() else { return };
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
-        let (todo, names) = {
+        let (todo, names, head) = {
             let st = app.state.lock().await;
             let Some(names) = st.names.clone() else { continue }; // needs BirdLife's list to name species
             let todo: Vec<Visit> = st.index.values().filter(|v| v.suggestion.is_none()).take(200).cloned().collect();
-            (todo, names)
+            (todo, names, st.live.clone())
         };
+        let model = head.as_ref().map_or(train::INAT.to_string(), |h| h.name.clone());
         for v in todo {
             let (dir, crop_of) = (app.cfg.data.clone(), v.clone());
             let Ok(jpg) = nas(move || Ok(std::fs::read(store::crop_path(&dir, &crop_of))?)).await else { break };
-            let (c, n) = (classifier.clone(), names.clone());
-            let guesses = match tokio::task::spawn_blocking(move || c.suggest(&jpg, &n)).await {
+            let (c, n, h) = (classifier.clone(), names.clone(), head.clone());
+            let guesses = match tokio::task::spawn_blocking(move || c.suggest(&jpg, &n, h.as_deref())).await {
                 Ok(Ok(g)) => g,
                 other => {
                     eprintln!("suggest {}: {:?}", v.id, other.err());
@@ -161,7 +172,7 @@ async fn suggest_loop(app: Shared) {
             let _w = app.write.lock().await;
             // the current visit, not the copy taken before the slow part: an answer may have come in
             let Some(mut cur) = app.state.lock().await.index.get(&v.id).cloned() else { continue };
-            cur.suggestion = Some(store::Suggestion { model: "inat-bird-mobilenet-v2 (bird-model-v1)".into(), at: Utc::now(), guesses });
+            cur.suggestion = Some(store::Suggestion { model: model.clone(), at: Utc::now(), guesses });
             let (dir, saved) = (app.cfg.data.clone(), cur.clone());
             if nas(move || store::save(&dir, &saved, None)).await.is_err() {
                 break;
@@ -170,6 +181,68 @@ async fn suggest_loop(app: Shared) {
             app.state.lock().await.index.insert(cur.id.clone(), cur);
         }
     }
+}
+
+/// Retrains once a night (from 03:00 Helsinki time, or at start if tonight's run is missing).
+async fn train_loop(app: Shared) {
+    let Some(classifier) = app.classifier.clone() else { return };
+    loop {
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let now = Utc::now().with_timezone(&chrono_tz::Europe::Helsinki);
+        let last = app.state.lock().await.runs.last().map(|r| r.at.with_timezone(&chrono_tz::Europe::Helsinki).date_naive());
+        if chrono::Timelike::hour(&now) < 3 || last == Some(now.date_naive()) {
+            continue;
+        }
+        if let Err(e) = train_once(&app, &classifier).await {
+            eprintln!("training: {e}");
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    }
+}
+
+async fn train_once(app: &Shared, classifier: &Arc<model::Classifier>) -> anyhow::Result<()> {
+    let (answered, names, live) = {
+        let st = app.state.lock().await;
+        let names = st.names.clone().ok_or_else(|| anyhow::anyhow!("species list not loaded yet"))?;
+        let answered: Vec<Visit> = st.index.values().filter(|v| v.answer_name().is_some()).cloned().collect();
+        (answered, names, st.live.clone())
+    };
+    // shortcut: re-reads and re-runs every answered crop each night (~1 min per 1000); cache features when it gets slow
+    let mut samples = vec![];
+    for v in answered {
+        let (dir, of) = (app.cfg.data.clone(), v.clone());
+        let jpg = nas(move || Ok(std::fs::read(store::crop_path(&dir, &of))?)).await?;
+        let (c, n) = (classifier.clone(), names.clone());
+        let (inat, x) = tokio::task::spawn_blocking(move || c.run(&jpg, &n)).await??;
+        let id = v.identification.as_ref().unwrap();
+        let answer = match &id.answer {
+            store::Answer::Species { finnish, scientific } => (finnish.clone(), scientific.clone().unwrap_or_default()),
+            _ => (model::NOT_A_BIRD.to_string(), String::new()),
+        };
+        let day = v.stem().parent().unwrap().to_string_lossy().into_owned();
+        samples.push(train::Sample { x, inat, answer, day, answered: id.at });
+    }
+    let current = live.clone();
+    let (run, pick) = tokio::task::spawn_blocking(move || train::nightly(&samples, current.as_deref(), Utc::now())).await?;
+    println!("training: {} answers, {} tested, {:?}, using {}", run.answers, run.tested, run.scores, run.chosen);
+    let live = match pick {
+        train::Pick::Keep => live,
+        train::Pick::Inat => None,
+        train::Pick::New(h) => Some(Arc::new(h)),
+    };
+    let mut runs = app.state.lock().await.runs.clone();
+    runs.push(run);
+    let (dir, l, r) = (app.cfg.data.clone(), live.clone(), runs.clone());
+    nas(move || store::save_models(&dir, l.as_deref(), &r)).await?;
+    let mut st = app.state.lock().await;
+    let changed = st.live.as_ref().map(|h| &h.name) != live.as_ref().map(|h| &h.name);
+    st.live = live;
+    st.runs = runs;
+    if changed {
+        // waiting visits get the new model's guesses; answered ones keep theirs for the accuracy panel
+        st.index.values_mut().filter(|v| v.identification.is_none()).for_each(|v| v.suggestion = None);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
