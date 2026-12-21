@@ -40,6 +40,8 @@ First run, on 2026-12-20's 705 answers: iNat 48 % first guess (74 % in its top 3
 
 ## Check the masks
 
-Frigate only looks for birds where there is motion outside the masks (`motion.mask` in `apps/frigate/frigate.yaml`, in pixels of the 1280x720 detect frame). The phone has moved more than once, so check the masks against a current frame. With the port-forward above, `curl "http://127.0.0.1:15000/api/events/<id>/snapshot.jpg?crop=0&bbox=0"` returns a daytime event's full frame (`/api/feeder/latest.jpg` is dark at night). Draw the mask rectangles on it: the feeder, the birds perched on its roof and sides, and the post must stay unmasked.
+Frigate only looks for birds where there is motion outside the masks (`motion.mask` in `apps/frigate/frigate.yaml`, in pixels of the 1280x720 detect frame). The phone has moved more than once, so check the masks against a current frame. With the port-forward above, `curl "http://127.0.0.1:15000/api/events/<id>/snapshot.jpg?crop=0&bbox=0"` returns a daytime event's full frame (`/api/feeder/latest.jpg` is dark at night). Draw the mask rectangles on it: the feeder, the birds perched on its roof and sides, and the post with room for a woodpecker on it must stay unmasked.
+
+The phone's zoom and pan are IP Webcam settings: `curl http://192.168.1.190:8080/status.json` shows `zoom`, `crop_x`, `crop_y`. `/settings/zoom?set=N` changes the zoom, but only to one of the steps listed under `status.json?show_avail=1` (100, 107, ... 212, ...); any other value is accepted and ignored.
 
 The config is copied into the pod at start, so a mask change needs `kubectl rollout restart deploy/frigate` after Flux applies it.

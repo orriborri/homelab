@@ -33,20 +33,20 @@ data:
         motion:
           contour_area: 25 # default 10; snowflakes are ~1 px on the 100 px-high motion frame, a tit ~80 px
           # Only motion on and around the feeder counts; sky, trees and bushes swaying or snow falling kept the detector busy.
-          # Left unmasked: the feeder (x 280-1040, y 120-520 px of 1280x720) and its post below (x 575-715), for the
-          # re-zoomed phone framing of 2026-12-21. Pixel coords: this version rejects relative ones. Redraw if the camera moves
-          # (check: docs/bird-service.md, "Check the masks").
+          # Left unmasked: the feeder (x 230-975, y 110-510 px of 1280x720) and the post below it with room either side for a
+          # woodpecker clinging to it (x 430-750). Phone IP Webcam zoom 184, crop_x 17, crop_y 48 (2026-12-21); redraw if the
+          # camera moves (docs/bird-service.md, "Check the masks"). Pixel coords: this version rejects relative ones.
           mask:
             sky_trees:
-              coordinates: "0,0,1280,0,1280,120,0,120"
+              coordinates: "0,0,1280,0,1280,110,0,110"
             left_side:
-              coordinates: "0,120,280,120,280,720,0,720"
+              coordinates: "0,110,230,110,230,720,0,720"
             right_side:
-              coordinates: "1040,120,1280,120,1280,720,1040,720"
+              coordinates: "975,110,1280,110,1280,720,975,720"
             below_left_of_post:
-              coordinates: "280,520,575,520,575,720,280,720"
+              coordinates: "230,510,430,510,430,720,230,720"
             below_right_of_post:
-              coordinates: "715,520,1040,520,1040,720,715,720"
+              coordinates: "750,510,975,510,975,720,750,720"
         snapshots:
           enabled: true
           crop: true # store the bird, not the whole frame
