@@ -48,6 +48,9 @@ pub struct Sample {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Score {
     pub model: String,
+    /// First guess right, averaged over species: a rare species counts as much as a common one.
+    /// Picks the winner, so a model can't win on great tits while missing every hawfinch.
+    pub per_species: f64,
     pub top1: f64,
     pub top3: f64,
 }
@@ -95,7 +98,7 @@ pub fn nightly(samples: &[Sample], live: Option<&Head>, now: DateTime<Utc>) -> (
     run.scores.push(score(&name, guesses.iter().map(|(g, s)| (g, *s))));
 
     // max_by keeps the last of equals: ties go to the newer model, which learned from more answers
-    let best = run.scores.iter().max_by(|a, b| a.top1.total_cmp(&b.top1)).unwrap().model.clone();
+    let best = run.scores.iter().max_by(|a, b| a.per_species.total_cmp(&b.per_species)).unwrap().model.clone();
     let pick = if best == name {
         Pick::New(fit(&name, &classes, &samples.iter().collect::<Vec<_>>()))
     } else if best == live_name {
@@ -109,12 +112,17 @@ pub fn nightly(samples: &[Sample], live: Option<&Head>, now: DateTime<Utc>) -> (
 
 fn score<'a>(model: &str, rows: impl Iterator<Item = (&'a Vec<Guess>, &'a Sample)>) -> Score {
     let (mut n, mut t1, mut t3) = (0.0, 0.0, 0.0);
+    let mut species: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for (g, s) in rows {
+        let hit = g.first().is_some_and(|g| g.finnish == s.answer.0) as u8 as f64;
+        let e = species.entry(&s.answer.0).or_default();
+        (e.0, e.1) = (e.0 + 1.0, e.1 + hit);
         n += 1.0;
-        t1 += g.first().is_some_and(|g| g.finnish == s.answer.0) as u8 as f64;
+        t1 += hit;
         t3 += g.iter().any(|g| g.finnish == s.answer.0) as u8 as f64;
     }
-    Score { model: model.into(), top1: t1 / n, top3: t3 / n }
+    let per_species = species.values().map(|(n, h)| h / n).sum::<f64>() / species.len() as f64;
+    Score { model: model.into(), per_species, top1: t1 / n, top3: t3 / n }
 }
 
 /// Class-weighted softmax regression with L2, by full-batch Adam on standardised features.
@@ -228,6 +236,19 @@ mod tests {
         // nothing answered since: nothing to test on, keep it
         let (run, pick) = nightly(&s, Some(&head), now);
         assert!(matches!(pick, Pick::Keep) && run.tested == 0 && run.chosen == head.name);
+    }
+
+    #[test]
+    fn a_rare_species_counts_as_much_as_a_common_one() {
+        let s = samples();
+        let rows: Vec<(Vec<Guess>, &Sample)> = s.iter().map(|x| (vec![Guess { finnish: "talitiainen".into(), scientific: String::new(), p: 1.0 }], x)).collect();
+        let sc = score("aina talitiainen", rows.iter().map(|(g, s)| (g, *s)));
+        // right on every third answer, but on only one of the three species
+        assert!((sc.top1 - 1.0 / 3.0).abs() < 1e-9 && (sc.per_species - 1.0 / 3.0).abs() < 1e-9);
+        let few: Vec<&(Vec<Guess>, &Sample)> = rows.iter().filter(|(_, x)| x.answer.0 == "talitiainen" || x.answered == s[1].answered).collect();
+        let sc = score("aina talitiainen", few.iter().map(|(g, s)| (g, *s)));
+        // 20 great tits right and the one blue tit wrong: 95 % of answers, but half the species
+        assert!(sc.top1 > 0.95 && (sc.per_species - 0.5).abs() < 1e-9, "{sc:?}");
     }
 
     #[test]
