@@ -33,16 +33,20 @@ data:
         motion:
           contour_area: 25 # default 10; snowflakes are ~1 px on the 100 px-high motion frame, a tit ~80 px
           # Only motion on and around the feeder counts; sky, trees and bushes swaying or snow falling kept the detector busy.
-          # Box left unmasked (x 141-1011, y 72-518 px of 1280x720; pixel coords, this version rejects relative ones) matches the 3x-zoomed phone framing of 2026-12-12; redraw if the camera moves.
+          # Left unmasked: the feeder (x 280-1040, y 120-520 px of 1280x720) and its post below (x 575-715), for the
+          # re-zoomed phone framing of 2026-12-21. Pixel coords: this version rejects relative ones. Redraw if the camera moves
+          # (check: docs/bird-service.md, "Check the masks").
           mask:
             sky_trees:
-              coordinates: "0,0,1280,0,1280,72,0,72"
-            bushes_below:
-              coordinates: "0,518,1280,518,1280,720,0,720"
-            left_strip:
-              coordinates: "0,72,141,72,141,518,0,518"
-            right_strip:
-              coordinates: "1011,72,1280,72,1280,518,1011,518"
+              coordinates: "0,0,1280,0,1280,120,0,120"
+            left_side:
+              coordinates: "0,120,280,120,280,720,0,720"
+            right_side:
+              coordinates: "1040,120,1280,120,1280,720,1040,720"
+            below_left_of_post:
+              coordinates: "280,520,575,520,575,720,280,720"
+            below_right_of_post:
+              coordinates: "715,520,1040,520,1040,720,715,720"
         snapshots:
           enabled: true
           crop: true # store the bird, not the whole frame
