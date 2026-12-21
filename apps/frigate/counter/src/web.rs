@@ -561,7 +561,7 @@ fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
                 .scores
                 .iter()
                 .map(|s| {
-                    let t = format!("{} {} / {}", esc(&s.model), pct(s.top1), pct(s.top3));
+                    let t = format!("{} {} · {} / {}", esc(&s.model), pct(s.per_species), pct(s.top1), pct(s.top3));
                     if s.model == r.chosen { format!("<b>{t}</b><br>") } else { format!("{t}<br>") }
                 })
                 .collect();
@@ -576,8 +576,8 @@ fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
         .collect();
     let rows = if rows.is_empty() { "<tr><td colspan=2>Ei vielä opetettu: ensimmäinen kierros ajetaan klo 3 jälkeen.</td></tr>".into() } else { rows };
     format!(
-        r#"<div class=card><h2>Tunnistusmalli</h2><p>Ehdotukset tekee nyt <b>{}</b>. Joka yö opetetaan uusi malli kaikilla vastauksilla. Se otetaan käyttöön, jos se osuu vähintään yhtä usein oikeaan kuin nykyinen niissä vastauksissa, joita nykyinen ei ole vielä nähnyt.</p>
-<p class=meta>Yön alla: testatut / kaikki vastaukset. Prosentit: oikea laji ensimmäisenä / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</p>
+        r#"<div class=card><h2>Tunnistusmalli</h2><p>Ehdotukset tekee nyt <b>{}</b>. Joka yö opetetaan uusi malli kaikilla vastauksilla. Se otetaan käyttöön, jos se tunnistaa lajit keskimäärin vähintään yhtä hyvin kuin nykyinen niissä vastauksissa, joita nykyinen ei ole vielä nähnyt.</p>
+<p class=meta>Yön alla: testatut / kaikki vastaukset. Prosentit: oikein ensimmäisenä lajien keskiarvona (harvinainen laji painaa yhtä paljon kuin yleinen; tällä valitaan) · kaikista vastauksista / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</p>
 <table class=t><tr><th>Yö</th><th>Mallit</th></tr>{rows}</table></div>"#,
         esc(live)
     )
