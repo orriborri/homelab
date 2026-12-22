@@ -3,3 +3,8 @@ kind: Kustomization
 resources:
   - frigate.yaml
   - secrets.yaml
+configMapGenerator:
+  # the name gets a content hash, so a config change rolls Frigate (it copies config.yml into place only at start)
+  - name: frigate-config
+    files:
+      - config.yml
