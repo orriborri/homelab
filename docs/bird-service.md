@@ -6,6 +6,8 @@ The feeder's identification pages (birds.orriborri.com): Frigate crops visits, a
 
 - Tests: `cargo test --manifest-path apps/frigate/counter/Cargo.toml`. They run on pull requests (`app-tests`) and again before the image is built (`bird-counter-image`).
 - The default Rust can be older than `Cargo.lock` needs ("requires rustc 1.9x"). Use a newer installed toolchain: `RUSTUP_TOOLCHAIN=1.100.1 cargo test ...` (`rustup toolchain list`).
+- In a worktree, share the main checkout's build cache: `CARGO_TARGET_DIR=/home/orre/infra/homelab/apps/frigate/counter/target`. A fresh `target/` is about 2.3 GB and fills the scratch disk quota.
+- Real crops for model experiments: `scripts/bird-crops-pull.sh <dir>` (inside `nix-shell`) copies every visit's crop and JSON from the NAS, read-only.
 - The stylesheet and HTML are `format!` strings: CSS and JS braces are doubled (`{{ }}`).
 
 ## See the page with real data shapes
