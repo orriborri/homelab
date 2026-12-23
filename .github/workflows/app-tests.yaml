@@ -32,7 +32,7 @@ jobs:
   # The bird service is Rust. Its tests also run in bird-counter-image after a merge to main,
   # which is too late to stop a broken change from merging.
   bird-counter:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
