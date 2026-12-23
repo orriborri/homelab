@@ -5,8 +5,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 RUN cargo build --release
+# ADD --chmod also sets the mode of a folder it creates (newer BuildKit), which locked out the service user
+RUN mkdir -m 0755 /model
 
 FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
+COPY --from=build /model /model
 # Suggestion model: Google Coral iNat bird classifier converted to float ONNX (Apache-2.0), see model/convert.sh
 ADD --chmod=0444 --checksum=sha256:f91dd6e5657db27ba7c921786577fd6933fb46fbb18b1270669e6856fe905693 \
     https://github.com/orriborri/homelab/releases/download/bird-model-v1/bird_float.onnx /model/bird_float.onnx
