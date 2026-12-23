@@ -42,3 +42,4 @@ resources:
   - apps/babybuddy.yaml
   - apps/jellyfin.yaml
   - apps/ferrotune.yaml
+  - apps/paladio.yaml
