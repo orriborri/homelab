@@ -50,7 +50,9 @@ pub struct Score {
     pub model: String,
     /// First guess right, averaged over species: a rare species counts as much as a common one.
     /// Picks the winner, so a model can't win on great tits while missing every hawfinch.
-    pub per_species: f64,
+    /// None in runs saved before 2026-12-23, which had no per-species score.
+    #[serde(default)]
+    pub per_species: Option<f64>,
     pub top1: f64,
     pub top3: f64,
 }
@@ -98,7 +100,7 @@ pub fn nightly(samples: &[Sample], live: Option<&Head>, now: DateTime<Utc>) -> (
     run.scores.push(score(&name, guesses.iter().map(|(g, s)| (g, *s))));
 
     // max_by keeps the last of equals: ties go to the newer model, which learned from more answers
-    let best = run.scores.iter().max_by(|a, b| a.per_species.total_cmp(&b.per_species)).unwrap().model.clone();
+    let best = run.scores.iter().max_by(|a, b| a.per_species.unwrap_or(0.0).total_cmp(&b.per_species.unwrap_or(0.0))).unwrap().model.clone();
     let pick = if best == name {
         Pick::New(fit(&name, &classes, &samples.iter().collect::<Vec<_>>()))
     } else if best == live_name {
@@ -122,7 +124,7 @@ fn score<'a>(model: &str, rows: impl Iterator<Item = (&'a Vec<Guess>, &'a Sample
         t3 += g.iter().any(|g| g.finnish == s.answer.0) as u8 as f64;
     }
     let per_species = species.values().map(|(n, h)| h / n).sum::<f64>() / species.len() as f64;
-    Score { model: model.into(), per_species, top1: t1 / n, top3: t3 / n }
+    Score { model: model.into(), per_species: Some(per_species), top1: t1 / n, top3: t3 / n }
 }
 
 /// Class-weighted softmax regression with L2, by full-batch Adam on standardised features.
@@ -244,11 +246,18 @@ mod tests {
         let rows: Vec<(Vec<Guess>, &Sample)> = s.iter().map(|x| (vec![Guess { finnish: "talitiainen".into(), scientific: String::new(), p: 1.0 }], x)).collect();
         let sc = score("aina talitiainen", rows.iter().map(|(g, s)| (g, *s)));
         // right on every third answer, but on only one of the three species
-        assert!((sc.top1 - 1.0 / 3.0).abs() < 1e-9 && (sc.per_species - 1.0 / 3.0).abs() < 1e-9);
+        assert!((sc.top1 - 1.0 / 3.0).abs() < 1e-9 && (sc.per_species.unwrap() - 1.0 / 3.0).abs() < 1e-9);
         let few: Vec<&(Vec<Guess>, &Sample)> = rows.iter().filter(|(_, x)| x.answer.0 == "talitiainen" || x.answered == s[1].answered).collect();
         let sc = score("aina talitiainen", few.iter().map(|(g, s)| (g, *s)));
         // 20 great tits right and the one blue tit wrong: 95 % of answers, but half the species
-        assert!(sc.top1 > 0.95 && (sc.per_species - 0.5).abs() < 1e-9, "{sc:?}");
+        assert!(sc.top1 > 0.95 && (sc.per_species.unwrap() - 0.5).abs() < 1e-9, "{sc:?}");
+    }
+
+    #[test]
+    fn runs_saved_before_per_species_still_load() {
+        let old = r#"[{"at":"2026-12-23T16:20:00Z","answers":745,"tested":745,"scores":[{"model":"iNat (bird-model-v1)","top1":0.44,"top3":0.65}],"chosen":"oma 2026-12-23"}]"#;
+        let runs: Vec<Run> = serde_json::from_str(old).unwrap();
+        assert_eq!(runs[0].scores[0].per_species, None);
     }
 
     #[test]

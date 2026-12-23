@@ -561,7 +561,7 @@ fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
                 .scores
                 .iter()
                 .map(|s| {
-                    let t = format!("{} {} · {} / {}", esc(&s.model), pct(s.per_species), pct(s.top1), pct(s.top3));
+                    let t = format!("{} {} · {} / {}", esc(&s.model), s.per_species.map_or("–".into(), pct), pct(s.top1), pct(s.top3));
                     if s.model == r.chosen { format!("<b>{t}</b><br>") } else { format!("{t}<br>") }
                 })
                 .collect();
