@@ -227,7 +227,8 @@ fn suggestion_html(v: &Visit) -> String {
             let value = if g.finnish == crate::model::NOT_A_BIRD { "not_a_bird".to_string() } else { format!("sp:{}", esc(&g.finnish)) };
             let top = i == 0 && strong;
             let (class, key) = if top { (" class=top", " data-key=Enter") } else { ("", "") };
-            format!("<button name=answer value=\"{value}\"{class}{key}>{}{} <span class=p>{}</span></button>", if top { "<kbd>⏎</kbd>" } else { "" }, esc(&g.finnish), pct(g.p))
+            let accept = if top && g.p >= 0.5 { " data-accept" } else { "" };
+            format!("<button name=answer value=\"{value}\"{class}{key}{accept}>{}{} <span class=p>{}</span></button>", if top { "<kbd aria-hidden=true>⏎</kbd>" } else { "" }, esc(&g.finnish), pct(g.p))
         })
         .collect();
     let unsure = if s.guesses[0].p < 0.3 { "<span class=unsure>malli on epävarma</span>" } else { "" };
@@ -278,7 +279,7 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
                 .iter()
                 .enumerate()
                 .map(|(i, (fi, _))| {
-                    let key = if i < 9 { format!("<kbd>{}</kbd>", i + 1) } else { String::new() };
+                    let key = if i < 9 { format!("<kbd aria-hidden=true>{}</kbd>", i + 1) } else { String::new() };
                     format!("<button name=answer value=\"sp:{fi}\" data-key=\"{}\">{key}{fi}</button>", if i < 9 { (i + 1).to_string() } else { String::new() })
                 })
                 .collect();
@@ -290,8 +291,8 @@ async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<
     <div class=notice>{msg}</div>
     {suggest}
     <div class=special>
-      <button name=answer value=not_a_bird data-key=x><kbd>x</kbd>Ei lintu</button>
-      <button name=answer value=unidentifiable data-key=u><kbd>u</kbd>Ei tunnistettava</button>
+      <button name=answer value=not_a_bird data-key=x><kbd aria-hidden=true>x</kbd>Ei lintu</button>
+      <button name=answer value=unidentifiable data-key=u><kbd aria-hidden=true>u</kbd>Ei tunnistettava</button>
     </div>
     <div class=species>{buttons}</div>
     <div class=other><input name=text placeholder="Muu laji…" aria-label="Muu laji" autocomplete=off><button name=answer value=text>Tallenna</button></div>
@@ -335,7 +336,13 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
         (new, st.index.len() - new)
     };
     let mut groups: Vec<(String, Vec<(Visit, f64)>)> = groups.into_iter().collect();
-    groups.sort_by_key(|(_, vs)| std::cmp::Reverse(vs.len()));
+    if identified {
+        groups.sort_by_key(|(_, vs)| std::cmp::Reverse(vs.len()));
+    } else {
+        // the hint promises "varmimmat ensin": the group the model is surest about first, then the bigger one
+        let best = |vs: &Vec<(Visit, f64)>| vs.iter().map(|(_, p)| *p).fold(0.0, f64::max);
+        groups.sort_by(|(_, a), (_, b)| best(b).total_cmp(&best(a)).then(b.len().cmp(&a.len())));
+    }
 
     let back = format!("/ryhmat?tab={tab}");
     // every group offers the 24 menu birds as a dropdown; the free-text box autocompletes from the whole Finnish list
@@ -364,8 +371,9 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
                         (if *p >= PRETICK { " checked" } else { "" }, if v.suggestion.is_some() { pct(*p) } else { "–".into() })
                     };
                     format!(
-                        "<label class=thumb><input type=checkbox name=id value=\"{id}\"{checked}><img src=\"/crop/{id}\" loading=lazy alt=\"\"><span>{label}</span><a href=\"/visit/{id}\" title=\"avaa\">↗</a></label>",
-                        id = esc(&v.id)
+                        "<label class=thumb><input type=checkbox name=id value=\"{id}\"{checked}><img src=\"/crop/{id}\" loading=lazy alt=\"Lintu {when}\"><span>{label}</span><a href=\"/visit/{id}\" title=\"avaa\" aria-label=\"Avaa lintu\">↗</a></label>",
+                        id = esc(&v.id),
+                        when = v.arrival.with_timezone(&Helsinki).format("%-d.%-m. %H.%M")
                     )
                 })
                 .collect();
@@ -375,16 +383,22 @@ async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<
                 String::new()
             };
             let is_species = !identified && !["ei lintu", "ei ehdotusta"].contains(&name.as_str());
+            // a one-bird group needs no "select all"; a cut-off group says it only covers the shown ones (C5, C6)
+            let toggle = match (vs.len(), shown < vs.len()) {
+                (1, _) => String::new(),
+                (_, true) => format!(" <label class=all><input type=checkbox class=toggle> valitse näkyvät ({shown})</label>"),
+                _ => " <label class=all><input type=checkbox class=toggle> valitse kaikki</label>".into(),
+            };
             let primary = if is_species { format!("<button name=answer value=\"sp:{n}\" class=top>{n}</button>", n = esc(name)) } else { String::new() };
             format!(
                 r#"<form method=post action="/bulk" class=group id="g-{anchor}">
   <input type=hidden name=back value="{back}">
-  <h2>{title} <span class=count>{count}</span> <label class=all><input type=checkbox class=toggle> valitse kaikki</label></h2>
+  <h2>{title} <span class=count>{count}</span>{toggle}</h2>
   <div class=thumbs>{thumbs}</div>{more}
   <div class=actions>Merkitse valitut: {primary}
     <button name=answer value=not_a_bird>Ei lintu</button><button name=answer value=unidentifiable>Ei tunnistettava</button>
-    <select name=pick><option value="">valitse laji…</option>{pick}</select><button name=answer value=pick>Merkitse</button>
-    <input name=text list=lajit placeholder="muu laji…" autocomplete=off><button name=answer value=text>Tallenna</button>
+    <select name=pick aria-label="Valitse laji"><option value="">valitse laji…</option>{pick}</select><button name=answer value=pick>Merkitse</button>
+    <input name=text list=lajit placeholder="muu laji…" aria-label="Muu laji" autocomplete=off><button name=answer value=text>Tallenna</button>
   </div>
 </form>"#,
                 anchor = url_enc(name),
@@ -487,7 +501,7 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
     let total = |m: &BTreeMap<String, usize>| m.values().sum::<usize>();
     let waiting = visits.iter().filter(|v| v.identification.is_none()).count();
     let tiles = format!(
-        "<div class=tiles><div class=tile><b>{}</b><span>käyntiä tänään</span></div><div class=tile><b>{}</b><span>käyntiä 7 pv</span></div><div class=tile><b>{}</b><span>käyntiä 30 pv</span></div><div class=tile><b>{}</b><span>lajia 30 pv</span></div><div class=tile><b>{waiting}</b><span>odottaa tunnistusta</span></div></div>",
+        "<div class=tiles><div class=tile><b>{}</b><span>käyntiä tänään</span></div><div class=tile><b>{}</b><span>käyntiä 7 pv</span></div><div class=tile><b>{}</b><span>käyntiä 30 pv</span></div><div class=tile><b>{}</b><span>lajia 30 pv</span></div><a class=\"tile wait\" href=\"/\"><b>{waiting}</b><span>odottaa tunnistusta →</span></a></div>",
         total(&today),
         total(&week),
         total(&month),
@@ -501,9 +515,11 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         .map(|(sp, n)| {
             let last = visits.iter().filter(|v| v.species_field().as_deref() == Some(sp.as_str())).map(|v| v.arrival).max();
             format!(
-                "<tr><td><a href=\"/kuvat?laji={}\">{}</a></td><td class=n>{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td class=when>{}</td></tr>",
+                "<tr><td><a href=\"/kuvat?laji={}\">{}</a><span class=last>{}</span></td><td class=\"n{}\">{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td class=when>{}</td></tr>",
                 url_enc(sp),
                 esc(sp),
+                last.map(|t| t.with_timezone(&Helsinki).format("viimeksi %-d.%-m. %H.%M").to_string()).unwrap_or_default(),
+                if today.get(*sp).copied().unwrap_or(0) > 0 { " today" } else { "" },
                 today.get(*sp).copied().unwrap_or(0),
                 week.get(*sp).copied().unwrap_or(0),
                 bar(**n, max),
@@ -577,7 +593,7 @@ fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
     let rows = if rows.is_empty() { "<tr><td colspan=2>Ei vielä opetettu: ensimmäinen kierros ajetaan klo 3 jälkeen.</td></tr>".into() } else { rows };
     format!(
         r#"<div class=card><h2>Tunnistusmalli</h2><p>Ehdotukset tekee nyt <b>{}</b>. Joka yö opetetaan uusi malli kaikilla vastauksilla. Se otetaan käyttöön, jos se tunnistaa lajit keskimäärin vähintään yhtä hyvin kuin nykyinen niissä vastauksissa, joita nykyinen ei ole vielä nähnyt.</p>
-<p class=meta>Yön alla: testatut / kaikki vastaukset. Prosentit: oikein ensimmäisenä lajien keskiarvona (harvinainen laji painaa yhtä paljon kuin yleinen; tällä valitaan) · kaikista vastauksista / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</p>
+<details class=meta><summary>Miten taulukko luetaan</summary>Yön alla: testatut / kaikki vastaukset. Prosentit: oikein ensimmäisenä lajien keskiarvona (harvinainen laji painaa yhtä paljon kuin yleinen; tällä valitaan) · kaikista vastauksista / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</details>
 <table class=t><tr><th>Yö</th><th>Mallit</th></tr>{rows}</table></div>"#,
         esc(live)
     )
@@ -643,8 +659,8 @@ async fn gallery(State(app): State<Shared>, Query(q): Query<GalleryQuery>) -> Ht
         "kuvat",
         &line,
         &format!(
-            r#"{banner}<form class=filters method=get action="/kuvat"><select name=laji><option value="">kaikki lajit</option>{options}</select><input type=date name=paiva value="{}"><button>Näytä</button><a href="/kuvat">tyhjennä</a></form>
-<div class=gal>{tiles}</div>{pager}"#,
+            r#"{banner}<form class=filters method=get action="/kuvat"><select name=laji aria-label="Laji"><option value="">kaikki lajit</option>{options}</select><input type=date name=paiva aria-label="Päivä" value="{}"><button>Näytä</button><a href="/kuvat">tyhjennä</a></form>
+{pager}<div class=gal>{tiles}</div>{pager}"#,
             esc(paiva.as_deref().unwrap_or(""))
         ),
         "/kuvat",
@@ -656,15 +672,16 @@ async fn gallery(State(app): State<Shared>, Query(q): Query<GalleryQuery>) -> Ht
 fn shell(title: &str, status_line: &str, body: &str, active: &str) -> Html<String> {
     let nav: String = [("/", "Yksi kerrallaan"), ("/ryhmat", "Ryhmät"), ("/tilastot", "Tilastot"), ("/kuvat", "Kuvat")]
         .iter()
-        .map(|(href, name)| format!("<a href=\"{href}\"{}>{name}</a>", if *href == active { " class=on" } else { "" }))
+        .map(|(href, name)| format!("<a href=\"{href}\"{}>{name}</a>", if *href == active { " class=on aria-current=page" } else { "" }))
         .collect();
     Html(format!(
         r#"<!doctype html><html lang=fi><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Lintulauta – {title}</title>
 <style>
 body{{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f4f4f2;color:#191919}}
+a{{color:#1b5fb0;text-decoration:none}} a:hover{{text-decoration:underline}} main h3{{font-size:17px;margin:20px 0 0}}
 header{{padding:10px 16px;background:#fff;border-bottom:1px solid #e3e3e0;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:center}}
-header nav{{display:flex;flex-wrap:wrap;gap:4px 14px}} header nav a{{color:#666;text-decoration:none;white-space:nowrap}} header nav a.on{{color:#191919;font-weight:600}}
+header nav{{display:flex;flex-wrap:wrap;gap:4px 14px}} header nav a{{color:#666;text-decoration:none;white-space:nowrap;padding-bottom:4px}} header nav a.on{{color:#191919;font-weight:600;box-shadow:inset 0 -3px 0 #257de0}}
 header>span{{color:#666;white-space:nowrap}}
 main{{padding:16px;max-width:1100px;margin:auto}}
 .warn{{background:#fff3e0;border:1px solid #b26b00;color:#7a4a00;padding:8px 12px;border-radius:8px;margin-bottom:12px}}
@@ -674,39 +691,39 @@ main{{padding:16px;max-width:1100px;margin:auto}}
 @media (max-width:700px){{.crop{{max-height:42vh;max-height:42dvh;object-fit:contain;background:none}}}}
 .species{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:6px}}
 button{{font:inherit;padding:8px 10px;border:1px solid #8c8c88;border-radius:8px;background:#fff;cursor:pointer;text-align:left}}
-button:hover{{border-color:#257de0}}
+@media (hover:hover){{button:hover{{border-color:#257de0}}}}
 kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padding:0 4px;margin-right:6px}}
 @media (hover:none) and (pointer:coarse){{kbd{{display:none}}}}
 button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid #257de0;outline-offset:2px}}
-@media (pointer:coarse){{button{{min-height:44px}}}}
-.special,.other{{display:flex;gap:6px;margin-top:10px}} .special{{margin-bottom:16px}} .special button{{flex:1;background:#eceae4;border-style:dashed}} input[name=text]{{flex:1;min-width:140px;font:inherit;font-size:16px;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
+@media (pointer:coarse){{button,.tabs a,.pager a,.filters select,.filters input,.actions select{{min-height:44px;box-sizing:border-box}} .tabs a{{display:inline-flex;align-items:center}} .pager a{{display:inline-flex;align-items:center;padding:0 14px;border:1px solid #257de0;border-radius:8px;background:#fff;font-weight:600}} header nav a{{padding:8px 0}}}}
+.special,.other{{display:flex;gap:6px;margin-top:10px}} .special{{margin-bottom:16px}} .special button{{flex:1;background:#eceae4;border-style:dashed;border-color:#6b6b67}} button:active,.special button:active{{background:#e8f1fc;border-color:#257de0}} input[name=text]{{flex:1;min-width:140px;min-height:44px;box-sizing:border-box;font:inherit;font-size:16px;padding:8px;border:1px solid #767672;border-radius:8px}}
 .suggest{{margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#666}}
-.top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#8a5200;font-size:13px}}
+.top{{border:2px solid #257de0;font-weight:600}} @media (max-width:700px){{.suggest [data-accept]{{flex:1 0 100%;min-height:56px;font-size:17px;text-align:center}}}} .p{{color:#666;font-weight:400}} .unsure{{color:#8a5200;font-size:13px}}
 .meta{{color:#666;margin:0 0 10px}} .hint{{background:#e8f1fc;padding:8px;border-radius:8px}}
-.notice{{min-height:44px;margin:0 0 8px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;background:#e8f1fc;border-radius:8px;padding:0 10px}} .notice:empty{{background:none}}
-.notice a.fix{{display:inline-block;padding:8px 14px;border:1px solid #257de0;border-radius:8px;background:#fff;color:#1b5fb0;text-decoration:none;font-weight:600}} .done{{font-size:20px}}
+.notice{{min-height:44px;margin:0 0 8px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;background:#e8f1fc;border-radius:8px;padding:0 10px}} .notice:empty{{display:none}}
+.notice a.fix{{display:inline-flex;align-items:center;min-height:44px;box-sizing:border-box;padding:0 14px;border:1px solid #257de0;border-radius:8px;background:#fff;color:#1b5fb0;text-decoration:none;font-weight:600}} .done{{font-size:20px}}
 .recent{{display:flex;gap:8px;overflow-x:auto;margin-top:24px;padding-top:12px;border-top:1px solid #e3e3e0}}
 .recent a{{text-decoration:none;color:#191919;font-size:12px;text-align:center;width:90px;flex:none}}
 .recent img{{width:90px;height:90px;object-fit:cover;border-radius:8px;display:block}}
-.tabs{{display:flex;gap:8px;margin-bottom:10px}} .tabs a{{padding:6px 12px;border-radius:999px;border:1px solid #cfcfca;color:#191919;text-decoration:none;background:#fff}} .tabs a.on{{border-color:#257de0;font-weight:600}}
+.tabs{{display:flex;gap:8px;margin-bottom:10px}} .tabs a{{padding:6px 12px;border-radius:999px;border:1px solid #767672;color:#191919;text-decoration:none;background:#fff}} .tabs a.on{{border-color:#257de0;font-weight:600}}
 .group{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin:0 0 14px}}
-.group h2{{font-size:17px;margin:0 0 10px;display:flex;gap:10px;align-items:baseline}} .count{{color:#666;font-weight:400}} .all{{margin-left:auto;font-size:13px;font-weight:400;color:#666}}
+.group h2{{font-size:17px;margin:0 0 10px;display:flex;gap:10px;align-items:baseline}} .count{{color:#666;font-weight:400}} .all{{margin-left:auto;font-size:15px;font-weight:400;color:#666;display:flex;align-items:center;gap:6px;min-height:44px;padding-left:12px;cursor:pointer}} .all input{{width:22px;height:22px;margin:0}}
 .thumbs{{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}}
 .thumb{{position:relative;font-size:12px;color:#666;text-align:center;cursor:pointer}}
 .thumb input{{position:absolute;left:6px;top:6px;width:18px;height:18px}}
 .thumb img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;opacity:.45;outline:3px solid transparent}}
 .thumb input:checked ~ img{{opacity:1;outline-color:#257de0}}
 .thumb a{{position:absolute;right:6px;top:4px;color:#fff;text-shadow:0 0 3px #000;text-decoration:none}}
-.actions{{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;color:#666}}
+.actions{{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;color:#666}} .actions select{{font:inherit;padding:8px 6px;border:1px solid #767672;border-radius:8px;background:#fff}}
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}}
-.tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
-.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}} .card h2{{font-size:16px;margin:0 0 8px}}
-table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}}
+.tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile.wait{{color:inherit;text-decoration:none;border-color:#257de0}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
+.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}} .card h2{{font-size:17px;margin:0 0 8px}}
+table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t td.today{{font-weight:700}} .t .last{{display:none}} details.meta summary{{cursor:pointer;color:#1b5fb0}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}}
 .bar{{display:inline-block;max-width:100%;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
-.filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #cfcfca;border-radius:8px}}
+.filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #767672;border-radius:8px}}
 .gal{{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}} .gal a{{text-decoration:none;color:#191919;font-size:12px}} .gal img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}} .gal span{{color:#666}}
-.pager{{display:flex;gap:12px;margin-top:12px}}
-@media (max-width:700px){{.t .when{{display:none}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
+.pager{{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:12px 0}}
+@media (max-width:700px){{header>span{{white-space:normal}} .tile.wait{{grid-column:1/-1}} .t .last{{display:block;font-size:12px;color:#666}} .filters{{flex-wrap:nowrap}} .filters select{{flex:1 1 0;min-width:0}} .filters input{{flex:1.35 1 0;min-width:0}} .t .when{{display:none}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
 </style></head><body>
 <header><nav>{nav}</nav><span>{status_line}</span></header>
 <main>{body}</main>
@@ -722,6 +739,8 @@ document.addEventListener("keydown", e => {{
   const b = document.querySelector(`button[data-key="${{e.key}}"]`);
   if (b) {{ b.click(); }}
 }});
+document.querySelectorAll("form.group").forEach(f => f.addEventListener("submit", () => sessionStorage.setItem("ryhmat-y", scrollY)));
+if (location.pathname === "/ryhmat" && sessionStorage.getItem("ryhmat-y")) {{ scrollTo(0, +sessionStorage.getItem("ryhmat-y")); sessionStorage.removeItem("ryhmat-y"); }}
 document.querySelectorAll(".toggle").forEach(t => t.addEventListener("change", () =>
   t.closest("form").querySelectorAll("input[name=id]").forEach(c => c.checked = t.checked)));
 </script></body></html>"#
@@ -828,7 +847,7 @@ mod tests {
     #[test]
     fn phone_layout_rules_are_in_the_stylesheet() {
         let html = shell("t", "", "", "/").0;
-        for rule in ["@media (pointer:coarse){button{min-height:44px}}", ".t .when{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
+        for rule in ["@media (pointer:coarse){button,", "min-height:44px", ".notice:empty{display:none}", ".t .when{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
             assert!(html.contains(rule), "missing {rule}");
         }
     }
