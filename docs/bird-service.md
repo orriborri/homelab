@@ -12,7 +12,7 @@ The feeder's identification pages (birds.orriborri.com): Frigate crops visits, a
 
 ## See the page with real data shapes
 
-`apps/frigate/counter/demo/run.sh` starts the service on 146 generated visits, without the NAS, InfluxDB, Frigate or the model, at http://127.0.0.1:8099. Visits for the last 29 days make the species ordering real; today has three waiting visits (a strong guess, a weak guess, none). Saving an answer works, so the "Tallennettu" flow can be driven end to end. An unreachable Frigate raises the "NAS ei vastaa" banner: that is the sync loop treating any failure as a NAS failure, not a demo fault.
+`apps/frigate/counter/demo/run.sh` starts the service on 146 generated visits, without the NAS, InfluxDB, Frigate or the model, at http://127.0.0.1:8099. Visits for the last 29 days make the species ordering real; today has three waiting visits (a strong guess, a weak guess, none). Saving an answer works, so the "Tallennettu" flow can be driven end to end. The unreachable Frigate raises the "Frigate ei vastaa" banner; that is expected in the demo. A NAS outage has its own banner ("NAS ei vastaa"), and only that one blocks saving.
 
 Check a change at phone size (412 px wide) as well as desktop: header height, buttons 44 px high, no horizontal overflow on `/tilastot`.
 

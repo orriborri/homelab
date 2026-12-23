@@ -55,6 +55,10 @@ pub struct Score {
     pub per_species: Option<f64>,
     pub top1: f64,
     pub top3: f64,
+    /// Per answered species in the test: (Finnish name, answers, first guesses right). Empty in runs
+    /// saved before 2026-12-24.
+    #[serde(default)]
+    pub species: Vec<(String, usize, usize)>,
 }
 
 /// One night's result, shown on /tilastot.
@@ -124,7 +128,8 @@ fn score<'a>(model: &str, rows: impl Iterator<Item = (&'a Vec<Guess>, &'a Sample
         t3 += g.iter().any(|g| g.finnish == s.answer.0) as u8 as f64;
     }
     let per_species = species.values().map(|(n, h)| h / n).sum::<f64>() / species.len() as f64;
-    Score { model: model.into(), per_species: Some(per_species), top1: t1 / n, top3: t3 / n }
+    let species = species.iter().map(|(sp, (n, h))| (sp.to_string(), *n as usize, *h as usize)).collect();
+    Score { model: model.into(), per_species: Some(per_species), top1: t1 / n, top3: t3 / n, species }
 }
 
 /// Class-weighted softmax regression with L2, by full-batch Adam on standardised features.
