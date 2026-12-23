@@ -1,0 +1,399 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Spot average this month",
+      "description": "Plain mean of hourly spot price (ct/kWh) over the selected range: B/E in Helen's formula.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nprice |> mean() |> map(fn: (r) => ({_time: r._time, _value: r._value}))",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Your weighted average",
+      "description": "Spot price weighted by your consumption (ct/kWh): A/E.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nkwh = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"helen_monthly_consumption\" and r._field == \"value\")\n  |> interpolate.linear(every: 1h)\n  |> difference(nonNegative: true)\n  |> keep(columns: [\"_time\", \"_value\"])\njoined = join(tables: {p: price, k: kwh}, on: [\"_time\"])\n  |> map(fn: (r) => ({_time: r._time, kwh: r._value_k, price: r._value_p, cost: r._value_k * r._value_p}))\njoined |> reduce(identity: {e: 0.0, a: 0.0}, fn: (r, accumulator) => ({e: accumulator.e + r.kwh, a: accumulator.a + r.cost}))\n  |> map(fn: (r) => ({_value: r.a / r.e}))",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Consumption effect",
+      "description": "Weighted minus plain average (ct/kWh). Negative = you use cheaper hours than average.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nkwh = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"helen_monthly_consumption\" and r._field == \"value\")\n  |> interpolate.linear(every: 1h)\n  |> difference(nonNegative: true)\n  |> keep(columns: [\"_time\", \"_value\"])\njoined = join(tables: {p: price, k: kwh}, on: [\"_time\"])\n  |> map(fn: (r) => ({_time: r._time, kwh: r._value_k, price: r._value_p, cost: r._value_k * r._value_p}))\njoined |> reduce(identity: {n: 0.0, e: 0.0, a: 0.0, p: 0.0}, fn: (r, accumulator) => ({n: accumulator.n + 1.0, e: accumulator.e + r.kwh, a: accumulator.a + r.cost, p: accumulator.p + r.price}))\n  |> map(fn: (r) => ({_value: r.a / r.e - r.p / r.n}))",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Estimated energy price",
+      "description": "Fixed price (dashboard variable) + consumption effect, floored at 0. ct/kWh, excludes the monthly base fee.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nkwh = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"helen_monthly_consumption\" and r._field == \"value\")\n  |> interpolate.linear(every: 1h)\n  |> difference(nonNegative: true)\n  |> keep(columns: [\"_time\", \"_value\"])\njoined = join(tables: {p: price, k: kwh}, on: [\"_time\"])\n  |> map(fn: (r) => ({_time: r._time, kwh: r._value_k, price: r._value_p, cost: r._value_k * r._value_p}))\njoined |> reduce(identity: {n: 0.0, e: 0.0, a: 0.0, p: 0.0}, fn: (r, accumulator) => ({n: accumulator.n + 1.0, e: accumulator.e + r.kwh, a: accumulator.a + r.cost, p: accumulator.p + r.price}))\n  |> map(fn: (r) => ({x: float(v: ${fixed}) + r.a / r.e - r.p / r.n}))\n  |> map(fn: (r) => ({_value: if r.x > 0.0 then r.x else 0.0}))",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Consumption",
+      "description": "Total kWh in the range, from Helen's monthly meter.",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatth",
+          "decimals": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nkwh = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"helen_monthly_consumption\" and r._field == \"value\")\n  |> interpolate.linear(every: 1h)\n  |> difference(nonNegative: true)\n  |> keep(columns: [\"_time\", \"_value\"])\njoined = join(tables: {p: price, k: kwh}, on: [\"_time\"])\n  |> map(fn: (r) => ({_time: r._time, kwh: r._value_k, price: r._value_p, cost: r._value_k * r._value_p}))\njoined |> reduce(identity: {e: 0.0}, fn: (r, accumulator) => ({e: accumulator.e + r.kwh}))\n  |> map(fn: (r) => ({_value: r.e}))",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Spot price with rolling averages (ct/kWh)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nraw = from(bucket: \"homeassistant\")\n  |> range(start: experimental.subDuration(d: 7d, from: v.timeRangeStart), stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\ntrim = (tables=<-, name) => tables |> filter(fn: (r) => r._time >= v.timeRangeStart) |> set(key: \"_field\", value: name)\nunion(tables: [\n  raw |> trim(name: \"hourly spot\"),\n  raw |> movingAverage(n: 24) |> trim(name: \"24 h rolling average\"),\n  raw |> movingAverage(n: 168) |> trim(name: \"7 d rolling average\"),\n])",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Month to date: your weighted vs plain spot average (ct/kWh)",
+      "datasource": {
+        "type": "influxdb",
+        "uid": "homeassistant-influxdb"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "query": "import \"interpolate\"\nimport \"experimental\"\nprice = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"wattcast_fi_price\" and r._field == \"value\")\n  |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)\n  |> keep(columns: [\"_time\", \"_value\"])\nkwh = from(bucket: \"homeassistant\")\n  |> range(start: v.timeRangeStart, stop: v.timeRangeStop)\n  |> filter(fn: (r) => r.entity_id == \"helen_monthly_consumption\" and r._field == \"value\")\n  |> interpolate.linear(every: 1h)\n  |> difference(nonNegative: true)\n  |> keep(columns: [\"_time\", \"_value\"])\njoined = join(tables: {p: price, k: kwh}, on: [\"_time\"])\n  |> map(fn: (r) => ({_time: r._time, kwh: r._value_k, price: r._value_p, cost: r._value_k * r._value_p}))\nw = joined |> cumulativeSum(columns: [\"cost\", \"kwh\"]) |> map(fn: (r) => ({_time: r._time, _value: r.cost / r.kwh, _field: \"weighted (your usage)\"}))\ns = joined |> map(fn: (r) => ({_time: r._time, _value: 1.0, price: r.price}))\n  |> cumulativeSum(columns: [\"_value\", \"price\"]) |> map(fn: (r) => ({_time: r._time, _value: r.price / r._value, _field: \"plain spot average\"}))\nunion(tables: [w, s])",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "refresh": "15m",
+  "schemaVersion": 41,
+  "tags": [
+    "electricity",
+    "helen"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "fixed",
+        "label": "Fixed price (ct/kWh)",
+        "type": "textbox",
+        "query": "10",
+        "current": {
+          "text": "10",
+          "value": "10"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "10",
+            "value": "10"
+          }
+        ]
+      }
+    ]
+  },
+  "time": {
+    "from": "now/M",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Electricity price",
+  "uid": "electricity-price",
+  "version": 1
+}

@@ -100,6 +100,17 @@ kubectl --kubeconfig .talos-local/kubeconfig -n influxdb \
 - [InfluxDB 2 token permissions](https://docs.influxdata.com/influxdb/v2/admin/tokens/create-token/)
 - [InfluxData Helm chart](https://github.com/influxdata/helm-charts/tree/master/charts/influxdb2)
 
+## Electricity price dashboard
+
+**Electricity price** (`electricity-price`) tracks Helen Välkkysähkö:
+final energy price = fixed price + (A − B) / E, where A is spot price weighted
+by hourly consumption, B is plain average spot price times consumption, and E
+is total consumption. It reads these Home Assistant entities from InfluxDB:
+`wattcast_fi_price` (ct/kWh) and `helen_monthly_consumption` (kWh, a monthly
+cumulative meter that updates about every 3 h; the dashboard spreads it
+linearly to hourly increments). Set the **Fixed price** variable to the
+contract's snt/kWh; the default of 10 is a placeholder. Data only exists from
+2026-11-11, when the bucket was first written.
 ## PBE consumption sync
 
 `apps/pbe-influx` is a Rust CronJob (hourly, `influxdb` namespace) that signs in
