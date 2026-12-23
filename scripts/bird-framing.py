@@ -3,7 +3,7 @@
 
 A drop in the median box size with the count falling the same day means the camera view changed
 (the phone zoomed out or moved), not that the birds left: the motion filter in
-apps/frigate/frigate.yaml (contour_area) is tuned for one framing, and small birds fall under it
+apps/frigate/config.yml (contour_area) is tuned for one framing, and small birds fall under it
 when the view widens. Fix the framing; lowering the threshold gives tiny, hard to identify crops.
 
 usage: kubectl port-forward svc/frigate 15000:80 -n default &    (see docs/bird-service.md)

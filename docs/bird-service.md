@@ -22,7 +22,7 @@ The image is built from `main`, so it carries whatever dependency updates have l
 
 ## Small birds stop appearing
 
-Check the camera framing before the threshold. Frigate's motion filter (`contour_area` in `apps/frigate/frigate.yaml`) is tuned for one framing: 25 suits the 3x-zoomed phone view of 12 Dec, where a tit gives about 80 px of motion. If the phone zooms out or moves, small birds fall under it while large ones (blackbird) still pass.
+Check the camera framing before the threshold. Frigate's motion filter (`contour_area` in `apps/frigate/config.yml`) is tuned for one framing: 25 suits the 3x-zoomed phone view of 12 Dec, where a tit gives about 80 px of motion. If the phone zooms out or moves, small birds fall under it while large ones (blackbird) still pass.
 
 `scripts/bird-framing.py` prints per day the event count and how large birds look. A count that collapses on one day while the median box shrinks points at the framing, not at the birds. On 2026-12-15 around 12:45 a blackbird's box went from a median 5.2 % of the frame to 1.2 % and the small birds disappeared. Restore the zoom: a bigger bird also gives a crop large enough to identify. Lowering `contour_area` only tracks the small birds as tiny crops.
 
@@ -40,8 +40,8 @@ First run, on 2026-12-20's 705 answers: iNat 48 % first guess (74 % in its top 3
 
 ## Check the masks
 
-Frigate only looks for birds where there is motion outside the masks (`motion.mask` in `apps/frigate/frigate.yaml`, in pixels of the 1280x720 detect frame). The phone has moved more than once, so check the masks against a current frame. With the port-forward above, `curl "http://127.0.0.1:15000/api/events/<id>/snapshot.jpg?crop=0&bbox=0"` returns a daytime event's full frame (`/api/feeder/latest.jpg` is dark at night). Draw the mask rectangles on it: the feeder, the birds perched on its roof and sides, and the post with room for a woodpecker on it must stay unmasked.
+Frigate only looks for birds where there is motion outside the masks (`motion.mask` in `apps/frigate/config.yml`, in pixels of the 1280x720 detect frame). The phone has moved more than once, so check the masks against a current frame: with the port-forward above, `scripts/frigate-mask-overlay.py` writes `frigate-masks.svg`, the newest bird event's full daylight frame with the live masks in red. The feeder, the birds perched on its roof and sides, and the post with room for a woodpecker on it must stay unmasked.
 
 The phone's zoom and pan are IP Webcam settings: `curl http://192.168.1.190:8080/status.json` shows `zoom`, `crop_x`, `crop_y`. `/settings/zoom?set=N` changes the zoom, but only to one of the steps listed under `status.json?show_avail=1` (100, 107, ... 212, ...); any other value is accepted and ignored.
 
-The config is copied into the pod at start, so a mask change needs `kubectl rollout restart deploy/frigate` after Flux applies it.
+The config lives in `apps/frigate/config.yml`. Kustomize names its ConfigMap after a hash of the content, so a change rolls the Frigate pod by itself.
