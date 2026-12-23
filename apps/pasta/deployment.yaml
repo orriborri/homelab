@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: prepare-state
-          image: ghcr.io/orriborri/homelab-pasta:b03f868e2995b509926be2132479ce6dbf132246@sha256:f7284d1c0237bfa72f032f0b49d6f25a5bedf5d362b0ce505b6c153575855909
+          image: ghcr.io/orriborri/homelab-pasta:5c92734703384460f3f0e851ac8ff11470d1ee35@sha256:383f411fb1788ac9ac4842fdb498689b0faab1fbff32bef1ee1282c74ad68dab
           command:
             - sh
             - -ec
@@ -42,7 +42,7 @@ spec:
               mountPath: /var/lib/pasta
       containers:
         - name: pasta
-          image: ghcr.io/orriborri/homelab-pasta:b03f868e2995b509926be2132479ce6dbf132246@sha256:f7284d1c0237bfa72f032f0b49d6f25a5bedf5d362b0ce505b6c153575855909
+          image: ghcr.io/orriborri/homelab-pasta:5c92734703384460f3f0e851ac8ff11470d1ee35@sha256:383f411fb1788ac9ac4842fdb498689b0faab1fbff32bef1ee1282c74ad68dab
           env:
             - name: HOME
               value: /var/lib/pasta
@@ -87,7 +87,7 @@ spec:
               subPath: config.toml
               readOnly: true
         - name: knowledge-mcp
-          image: ghcr.io/orriborri/homelab-pasta:b03f868e2995b509926be2132479ce6dbf132246@sha256:f7284d1c0237bfa72f032f0b49d6f25a5bedf5d362b0ce505b6c153575855909
+          image: ghcr.io/orriborri/homelab-pasta:5c92734703384460f3f0e851ac8ff11470d1ee35@sha256:383f411fb1788ac9ac4842fdb498689b0faab1fbff32bef1ee1282c74ad68dab
           command:
             - /opt/mcp-proxy/bin/mcp-proxy
             - --host
