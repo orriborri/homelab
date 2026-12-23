@@ -24,6 +24,8 @@ pub struct Config {
 pub struct State {
     pub index: Index,
     pub nas_ok: bool,
+    /// Frigate answered the last sync. Separate from `nas_ok`: a Frigate outage stops new birds, not answers.
+    pub frigate_ok: bool,
     pub names: Option<names::Names>,
     /// The last attempt to download the species list failed (vs. still loading after a start).
     pub names_failed: bool,
@@ -85,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        state: Mutex::new(State { index, nas_ok, names: None, names_failed: false, restore: store::Restore::new(), live: live.map(Arc::new), runs }),
+        state: Mutex::new(State { index, nas_ok, frigate_ok: true, names: None, names_failed: false, restore: store::Restore::new(), live: live.map(Arc::new), runs }),
         classifier,
         write: Mutex::new(()),
     });
@@ -272,15 +274,32 @@ async fn sync_loop(app: Shared) {
     loop {
         let r = sync_once(&app, full).await;
         full = r.is_err() && full;
-        if let Err(e) = r {
-            eprintln!("sync: {e}");
-            app.state.lock().await.nas_ok = false;
+        match r {
+            Ok(()) => {
+                let mut st = app.state.lock().await;
+                (st.nas_ok, st.frigate_ok) = (true, true);
+            }
+            Err(SyncError::Frigate(e)) => {
+                eprintln!("sync, Frigate: {e}");
+                app.state.lock().await.frigate_ok = false;
+            }
+            Err(SyncError::Nas(e)) => {
+                eprintln!("sync, NAS: {e}");
+                let mut st = app.state.lock().await;
+                (st.nas_ok, st.frigate_ok) = (false, true);
+            }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
 }
 
-async fn sync_once(app: &Shared, full: bool) -> anyhow::Result<()> {
+/// Which side a sync failed on: the banner and the bulk save treat them differently.
+enum SyncError {
+    Frigate(anyhow::Error),
+    Nas(anyhow::Error),
+}
+
+async fn sync_once(app: &Shared, full: bool) -> Result<(), SyncError> {
     let after = if full {
         Utc::now().timestamp() - 30 * 24 * 3600
     } else {
@@ -291,16 +310,21 @@ async fn sync_once(app: &Shared, full: bool) -> anyhow::Result<()> {
     // Frigate returns the newest events first, at most `limit` per call: page backwards until done.
     let (mut events, mut before) = (Vec::<FrigateEvent>::new(), Utc::now().timestamp() + 60);
     loop {
-        let page: Vec<FrigateEvent> = app
-            .http
-            .get(format!("{}/api/events", app.cfg.frigate))
-            .query(&[("labels", "bird"), ("in_progress", "0"), ("has_snapshot", "1"), ("limit", "500")])
-            .query(&[("after", after), ("before", before)])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let page: Vec<FrigateEvent> = async {
+            anyhow::Ok(
+                app.http
+                    .get(format!("{}/api/events", app.cfg.frigate))
+                    .query(&[("labels", "bird"), ("in_progress", "0"), ("has_snapshot", "1"), ("limit", "500")])
+                    .query(&[("after", after), ("before", before)])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?,
+            )
+        }
+        .await
+        .map_err(SyncError::Frigate)?;
         let full = page.len() == 500;
         // +1 s: events sharing the boundary second are fetched again and skipped as already stored
         before = page.iter().map(|e| e.start_time as i64 + 1).min().unwrap_or(before);
@@ -313,15 +337,20 @@ async fn sync_once(app: &Shared, full: bool) -> anyhow::Result<()> {
         if app.state.lock().await.index.contains_key(&ev.id) {
             continue;
         }
-        let crop = app
-            .http
-            .get(format!("{}/api/events/{}/snapshot.jpg", app.cfg.frigate, ev.id))
-            .query(&[("crop", "1"), ("bbox", "0")])
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+        let crop = async {
+            anyhow::Ok(
+                app.http
+                    .get(format!("{}/api/events/{}/snapshot.jpg", app.cfg.frigate, ev.id))
+                    .query(&[("crop", "1"), ("bbox", "0")])
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .bytes()
+                    .await?,
+            )
+        }
+        .await
+        .map_err(SyncError::Frigate)?;
         let data = ev.data.unwrap_or(FrigateData { bbox: None, top_score: None });
         let mut visit = Visit {
             id: ev.id,
@@ -338,13 +367,12 @@ async fn sync_once(app: &Shared, full: bool) -> anyhow::Result<()> {
             visit.identify(answer, Utc::now());
         }
         let (dir, v) = (app.cfg.data.clone(), visit.clone());
-        nas(move || store::save(&dir, &v, Some(&crop))).await?;
+        nas(move || store::save(&dir, &v, Some(&crop))).await.map_err(SyncError::Nas)?;
         if let Err(e) = influx_write(app, std::slice::from_ref(&visit)).await {
             eprintln!("influx: {e}");
         }
         app.state.lock().await.index.insert(visit.id.clone(), visit);
     }
-    app.state.lock().await.nas_ok = true;
     Ok(())
 }
 
