@@ -61,6 +61,21 @@
         "digest"
       ],
       "automerge": true
+    },
+    {
+      "description": "apps/pasta/requirements-mcp.txt is a uv lock: pip-compile regenerates it from requirements-mcp.in. Bumping single pins (pip_requirements) left it unsatisfiable and broke the Pasta image from 2026-11-19.",
+      "matchManagers": [
+        "pip_requirements"
+      ],
+      "matchFileNames": [
+        "apps/pasta/requirements-mcp.txt"
+      ],
+      "enabled": false
     }
-  ]
+  ],
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^apps/pasta/requirements-mcp\\.txt$/"
+    ]
+  }
 }

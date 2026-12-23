@@ -1,0 +1,2 @@
+# Pasta MCP bridge. Regenerate the lock with the command at the top of requirements-mcp.txt.
+mcp-proxy==0.15.3
