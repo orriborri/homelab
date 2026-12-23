@@ -111,3 +111,21 @@ cumulative meter that updates about every 3 h; the dashboard spreads it
 linearly to hourly increments). Set the **Fixed price** variable to the
 contract's snt/kWh; the default of 10 is a placeholder. Data only exists from
 2026-11-11, when the bucket was first written.
+## PBE consumption sync
+
+`apps/pbe-influx` is a Rust CronJob (hourly, `influxdb` namespace) that signs in
+to PBE Online with the same SRP login as `p-e-ha`, reads the last 11 days of
+quarter-hour consumption, and writes complete hours as measurement
+`pbe_consumption` (field `kwh`, plus `settled`, true when every quarter has PBE
+status 136) to the `homeassistant` bucket. Rewriting an hour replaces it, so
+PBE's corrections flow through. Hours with missing quarters are not written.
+It uses the existing `influxdb-homeassistant` write token.
+
+Enabled. Setup steps, for reference:
+
+1. Done: the image is built and its digest is pinned in `apps/pbe-influx/cronjob.yaml`.
+2. Create `apps/pbe-influx/credentials.yaml` (Secret `pbe-credentials`, keys `username`, `password`) with `sops`, and list it in the kustomization.
+3. Remove `suspend: true`, then check `kubectl -n influxdb logs job/<latest pbe-influx job>`.
+
+It expects exactly one customer and one metering point on the account and
+fails otherwise. Set `DAYS` for a longer backfill (default 11).

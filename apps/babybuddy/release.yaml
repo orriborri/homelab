@@ -1,0 +1,113 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: babybuddy-config
+  namespace: default
+spec:
+  storageClassName: nfs-client
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: babybuddy
+  namespace: default
+spec:
+  type: ClusterIP
+  selector:
+    app: babybuddy
+  ports:
+    - name: http
+      protocol: TCP
+      port: 80
+      targetPort: 8000
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: babybuddy
+  namespace: default
+spec:
+  ingressClassName: private
+  tls:
+    - hosts:
+        - babybuddy.orriborri.com
+      secretName: orriborri-com-tls
+  rules:
+    - host: babybuddy.orriborri.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: babybuddy
+                port:
+                  number: 80
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: babybuddy
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: babybuddy
+  template:
+    metadata:
+      labels:
+        app: babybuddy
+    spec:
+      containers:
+        - name: babybuddy
+          image: lscr.io/linuxserver/babybuddy:v2.7.0-ls179@sha256:7ac4b4144d7c1bee6eadcfde30f68e7978c68b4d6123bbf905531f2af7a88c30
+          ports:
+            - containerPort: 8000
+          env:
+            - name: TZ
+              value: "Europe/Helsinki"
+            - name: PUID
+              value: "1000"
+            - name: PGID
+              value: "1000"
+            - name: CSRF_TRUSTED_ORIGINS
+              value: "https://babybuddy.orriborri.com"
+            # TLS ends at ingress-nginx; trust its X-Forwarded-Proto.
+            - name: SECURE_PROXY_SSL_HEADER
+              value: "True"
+          volumeMounts:
+            - name: config
+              mountPath: /config
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 60
+            periodSeconds: 30
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: babybuddy-config

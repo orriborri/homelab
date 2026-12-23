@@ -1,0 +1,848 @@
+//! Identification pages: one unknown crop at a time (`/`), and crops grouped by bird with bulk
+//! actions (`/ryhmat`). Both save answers the same way (`apply`).
+use crate::{influx_delete, influx_write, names, nas, store, Shared};
+use axum::{
+    body::Bytes,
+    extract::{Form, Path, Query, RawQuery, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+    Router,
+};
+use chrono::{TimeZone, Utc};
+use chrono_tz::Europe::Helsinki;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use store::{Answer, Visit};
+
+/// Crops shown per group before "näytä kaikki".
+const GROUP_LIMIT: usize = 60;
+/// Unknown crops start ticked in the group view when the model is at least this sure.
+const PRETICK: f64 = 0.5;
+
+pub fn router(app: Shared) -> Router {
+    Router::new()
+        .route("/", get(next))
+        .route("/visit/{id}", get(one))
+        .route("/crop/{id}", get(crop))
+        .route("/identify/{id}", post(identify))
+        .route("/ryhmat", get(groups))
+        .route("/bulk", post(bulk))
+        .route("/tilastot", get(stats))
+        .route("/kuvat", get(gallery))
+        .route("/healthz", get(|| async { "ok" }))
+        .with_state(app)
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn url_enc(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn pct(p: f64) -> String {
+    if p < 0.005 {
+        "<1 %".into()
+    } else {
+        format!("{:.0} %", p * 100.0)
+    }
+}
+
+// ---------- answering (shared by the single page and bulk) ----------
+
+enum Rejected {
+    /// Free text matched no Finnish species; HTML message, possibly with a "Tarkoititko" hint.
+    UnknownName(String),
+    Bad,
+}
+
+/// Turns a button value (`sp:<fi>`, `not_a_bird`, `unidentifiable`, `text`) into an answer.
+async fn resolve(app: &Shared, value: &str, text: Option<String>) -> Result<Answer, Rejected> {
+    match value {
+        "not_a_bird" => Ok(Answer::NotABird),
+        "unidentifiable" => Ok(Answer::Unidentifiable),
+        "text" => {
+            let typed = text.unwrap_or_default().trim().to_lowercase();
+            if typed.is_empty() {
+                return Err(Rejected::Bad);
+            }
+            let st = app.state.lock().await;
+            match st.names.as_ref() {
+                // Still loading after a start: don't let a typo through unchecked.
+                None if !st.names_failed => Err(Rejected::UnknownName("Lajilista latautuu vielä, yritä hetken päästä.".into())),
+                // BirdLife unreachable: accept as typed rather than block identifying.
+                None => Ok(Answer::Species { finnish: typed, scientific: None }),
+                Some(list) => match list.get(&typed) {
+                    Some(sci) => Ok(Answer::Species { finnish: typed.clone(), scientific: Some(sci.clone()) }),
+                    None => Err(Rejected::UnknownName(match names::closest(list, &typed) {
+                        Some(h) => format!("Ei löytynyt lajia “{}”. Tarkoititko <button name=answer value=\"sp:{}\">{}</button>?", esc(&typed), esc(h), esc(h)),
+                        None => format!("Ei löytynyt lajia “{}” Suomen lintulistasta.", esc(&typed)),
+                    })),
+                },
+            }
+        }
+        sp if sp.starts_with("sp:") => {
+            let fi = sp[3..].to_string();
+            let sci = match names::MENU.iter().find(|(f, _)| *f == fi) {
+                Some((_, s)) => s.to_string(),
+                // not on the buttons: it must be a name on BirdLife's list, never arbitrary text
+                None => match app.state.lock().await.names.as_ref().and_then(|l| l.get(&fi).cloned()) {
+                    Some(s) => s,
+                    None => return Err(Rejected::Bad),
+                },
+            };
+            Ok(Answer::Species { finnish: fi, scientific: Some(sci) })
+        }
+        _ => Err(Rejected::Bad),
+    }
+}
+
+/// Records an answer for one visit: JSON on the NAS first (the record), then InfluxDB.
+async fn apply(app: &Shared, id: &str, answer: Answer) -> Result<(), String> {
+    let _w = app.write.lock().await; // see App::write
+    let Some(mut v) = app.state.lock().await.index.get(id).cloned() else {
+        return Err(format!("{id}: ei löydy"));
+    };
+    v.identify(answer, Utc::now());
+    let (dir, saved) = (app.cfg.data.clone(), v.clone());
+    if let Err(e) = nas(move || store::save(&dir, &saved, None)).await {
+        app.state.lock().await.nas_ok = false;
+        return Err(format!("NAS ei vastaa, vastausta ei tallennettu: {e}"));
+    }
+    let influx = match v.species_field() {
+        Some(_) => influx_write(app, std::slice::from_ref(&v)).await,
+        None => influx_delete(app, &v).await,
+    };
+    if let Err(e) = influx {
+        eprintln!("influx after identifying {}: {e}", v.id); // the next restart rebuilds it from the JSON
+    }
+    app.state.lock().await.index.insert(v.id.clone(), v);
+    Ok(())
+}
+
+// ---------- one at a time ----------
+
+async fn next(State(app): State<Shared>, RawQuery(raw): RawQuery) -> Html<String> {
+    // read leniently: a malformed query just shows no "saved" line instead of a 400
+    let saved_id = raw.and_then(|r| form_urlencoded::parse(r.as_bytes()).find(|(k, _)| k == "saved").map(|(_, v)| v.into_owned()));
+    let (newest_unknown, saved) = {
+        let st = app.state.lock().await;
+        (
+            st.index.values().filter(|v| v.identification.is_none()).max_by_key(|v| v.arrival).cloned(),
+            saved_id.as_ref().and_then(|id| st.index.get(id)).map(saved_note),
+        )
+    };
+    page(&app, newest_unknown.as_ref(), saved).await
+}
+
+/// The line after a save: what was saved and a button back to that visit. Everything is escaped.
+fn saved_note(v: &Visit) -> String {
+    format!("Tallennettu: <b>{}</b> <a class=fix href=\"/visit/{}\">korjaa</a>", esc(&answer_text(v)), url_enc(&v.id))
+}
+
+async fn one(State(app): State<Shared>, Path(id): Path<String>) -> Response {
+    let v = app.state.lock().await.index.get(&id).cloned();
+    match v {
+        Some(v) => page(&app, Some(&v), None).await.into_response(),
+        None => (StatusCode::NOT_FOUND, "ei löydy").into_response(),
+    }
+}
+
+async fn crop(State(app): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(v) = app.state.lock().await.index.get(&id).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let path = store::crop_path(&app.cfg.data, &v);
+    match nas(move || Ok(std::fs::read(path)?)).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    answer: String,
+    text: Option<String>,
+}
+
+async fn identify(State(app): State<Shared>, Path(id): Path<String>, Form(c): Form<Choice>) -> Response {
+    let answer = match resolve(&app, &c.answer, c.text).await {
+        Ok(a) => a,
+        Err(Rejected::Bad) => return (StatusCode::BAD_REQUEST, "tuntematon vastaus").into_response(),
+        Err(Rejected::UnknownName(msg)) => {
+            let v = app.state.lock().await.index.get(&id).cloned();
+            return page(&app, v.as_ref(), Some(msg)).await.into_response();
+        }
+    };
+    match apply(&app, &id, answer).await {
+        Ok(()) => Redirect::to(&format!("/?saved={}", url_enc(&id))).into_response(),
+        Err(e) => (StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+    }
+}
+
+/// Counts for the menu order: the 30 days before today (Helsinki time). Today's answers are left
+/// out, so the order only changes at midnight and never moves while someone is labelling.
+fn menu_counts<'a>(visits: impl Iterator<Item = &'a Visit>) -> BTreeMap<String, usize> {
+    let midnight = Utc::now().with_timezone(&Helsinki).date_naive().and_hms_opt(0, 0, 0).expect("midnight exists");
+    let today = Helsinki.from_local_datetime(&midnight).earliest().map_or_else(Utc::now, |t| t.with_timezone(&Utc));
+    counts_since(visits.filter(|v| v.arrival < today), today - chrono::Duration::days(30))
+}
+
+/// The 24 menu birds, the most common in the last 30 days first; ties keep the fixed order.
+/// The first nine get the 1-9 keys, so the keys follow the birds that actually visit.
+fn menu_by_use(counts: &BTreeMap<String, usize>) -> Vec<(&'static str, &'static str)> {
+    let mut menu = names::MENU.to_vec();
+    menu.sort_by_key(|(fi, _)| std::cmp::Reverse(counts.get(*fi).copied().unwrap_or(0)));
+    menu
+}
+
+/// The model's top 3 with its own probability; the first is pre-selected (Enter accepts it).
+fn suggestion_html(v: &Visit) -> String {
+    let Some(s) = v.suggestion.as_ref().filter(|s| !s.guesses.is_empty()) else {
+        return "<p class=suggest>Ei ehdotusta vielä.</p>".into();
+    };
+    // only a guess worth trusting is highlighted and answered by Enter; a 6 % "not a bird" is not
+    let strong = s.guesses[0].p >= 0.2;
+    let buttons: String = s
+        .guesses
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let value = if g.finnish == crate::model::NOT_A_BIRD { "not_a_bird".to_string() } else { format!("sp:{}", esc(&g.finnish)) };
+            let top = i == 0 && strong;
+            let (class, key) = if top { (" class=top", " data-key=Enter") } else { ("", "") };
+            format!("<button name=answer value=\"{value}\"{class}{key}>{}{} <span class=p>{}</span></button>", if top { "<kbd>⏎</kbd>" } else { "" }, esc(&g.finnish), pct(g.p))
+        })
+        .collect();
+    let unsure = if s.guesses[0].p < 0.3 { "<span class=unsure>malli on epävarma</span>" } else { "" };
+    format!("<div class=suggest>Mallin ehdotus: {buttons} {unsure}</div>")
+}
+
+fn answer_text(v: &Visit) -> String {
+    match v.identification.as_ref().map(|i| &i.answer) {
+        None => "tuntematon".into(),
+        Some(Answer::NotABird) => "ei lintu".into(),
+        Some(Answer::Unidentifiable) => "ei tunnistettava".into(),
+        Some(Answer::Species { finnish, .. }) => finnish.clone(),
+    }
+}
+
+/// Status line for the header, and the NAS-down banner.
+async fn status(app: &Shared) -> (String, String) {
+    let st = app.state.lock().await;
+    let waiting = st.index.values().filter(|v| v.identification.is_none()).count();
+    let list_note = if st.names.is_none() { " (lajilista ei ladattu: vapaata tekstiä ei tarkisteta)" } else { "" };
+    let banner = if st.nas_ok { String::new() } else { "<div class=warn>NAS ei vastaa: uudet havainnot odottavat Frigatessa ja tallentuvat, kun NAS palaa.</div>".into() };
+    (format!("{waiting} jonossa{list_note}"), banner)
+}
+
+async fn page(app: &Shared, v: Option<&Visit>, message: Option<String>) -> Html<String> {
+    let recent: String = {
+        let st = app.state.lock().await;
+        let mut recent: Vec<&Visit> = st.index.values().filter(|v| v.identification.is_some()).collect();
+        recent.sort_by_key(|v| std::cmp::Reverse(v.identification.as_ref().map(|i| i.at)));
+        recent
+            .iter()
+            .take(8)
+            .map(|r| format!("<a href=\"/visit/{0}\"><img src=\"/crop/{0}\" alt=\"\"><span>{1}</span></a>", esc(&r.id), esc(&answer_text(r))))
+            .collect()
+    };
+    let (line, banner) = status(app).await;
+    let menu = {
+        let st = app.state.lock().await;
+        menu_by_use(&menu_counts(st.index.values()))
+    };
+    let note = message.unwrap_or_default();
+    let main = match v {
+        None => format!("{}<p class=done>Kaikki havainnot tunnistettu. 🎉</p>", if note.is_empty() { String::new() } else { format!("<div class=notice>{note}</div>") }),
+        Some(v) => {
+            let when = v.arrival.with_timezone(&Helsinki).format("%-d.%-m. klo %H.%M.%S");
+            let stay = v.departure.map(|d| format!(", {} s", (d - v.arrival).num_seconds())).unwrap_or_default();
+            let buttons: String = menu
+                .iter()
+                .enumerate()
+                .map(|(i, (fi, _))| {
+                    let key = if i < 9 { format!("<kbd>{}</kbd>", i + 1) } else { String::new() };
+                    format!("<button name=answer value=\"sp:{fi}\" data-key=\"{}\">{key}{fi}</button>", if i < 9 { (i + 1).to_string() } else { String::new() })
+                })
+                .collect();
+            format!(
+                r#"<div class=visit>
+  <img class=crop src="/crop/{id}" alt="Lintu ruokinnalla, {when}">
+  <form method=post action="/identify/{id}">
+    <p class=meta>{when}{stay}{current}</p>
+    <div class=notice>{msg}</div>
+    {suggest}
+    <div class=special>
+      <button name=answer value=not_a_bird data-key=x><kbd>x</kbd>Ei lintu</button>
+      <button name=answer value=unidentifiable data-key=u><kbd>u</kbd>Ei tunnistettava</button>
+    </div>
+    <div class=species>{buttons}</div>
+    <div class=other><input name=text placeholder="Muu laji…" aria-label="Muu laji" autocomplete=off><button name=answer value=text>Tallenna</button></div>
+  </form>
+</div>"#,
+                id = esc(&v.id),
+                // only a visit that already has an answer shows it; an unanswered one is just new
+                current = if v.identification.is_some() { format!(" · nykyinen vastaus: <b>{}</b>", esc(&answer_text(v))) } else { String::new() },
+                msg = note,
+                suggest = suggestion_html(v),
+            )
+        }
+    };
+    shell("tunnistus", &line, &format!("{banner}{main}<h3>Viimeisimmät vastaukset</h3><div class=recent>{recent}</div>"), "/")
+}
+
+// ---------- grouped by bird, bulk ----------
+
+#[derive(Deserialize)]
+struct GroupQuery {
+    tab: Option<String>,
+    more: Option<String>,
+    msg: Option<String>,
+}
+
+async fn groups(State(app): State<Shared>, Query(q): Query<GroupQuery>) -> Html<String> {
+    let identified = q.tab.as_deref() == Some("tunnistetut");
+    let tab = if identified { "tunnistetut" } else { "uudet" };
+    let mut groups: BTreeMap<String, Vec<(Visit, f64)>> = BTreeMap::new();
+    let (n_new, n_done) = {
+        let st = app.state.lock().await;
+        for v in st.index.values() {
+            if v.identification.is_some() != identified {
+                continue;
+            }
+            let top = v.suggestion.as_ref().and_then(|s| s.guesses.first());
+            let key = if identified { answer_text(v) } else { top.map_or("ei ehdotusta".into(), |g| g.finnish.clone()) };
+            groups.entry(key).or_default().push((v.clone(), top.map_or(0.0, |g| g.p)));
+        }
+        let new = st.index.values().filter(|v| v.identification.is_none()).count();
+        (new, st.index.len() - new)
+    };
+    let mut groups: Vec<(String, Vec<(Visit, f64)>)> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, vs)| std::cmp::Reverse(vs.len()));
+
+    let back = format!("/ryhmat?tab={tab}");
+    // every group offers the 24 menu birds as a dropdown; the free-text box autocompletes from the whole Finnish list
+    let menu = menu_by_use(&menu_counts(app.state.lock().await.index.values()));
+    let pick: String = menu.iter().map(|(fi, _)| format!("<option value=\"{0}\">{0}</option>", esc(fi))).collect();
+    let datalist: String = match app.state.lock().await.names.as_ref() {
+        Some(list) => format!("<datalist id=lajit>{}</datalist>", list.keys().map(|n| format!("<option value=\"{}\">", esc(n))).collect::<String>()),
+        None => String::new(),
+    };
+    let body: String = groups
+        .iter_mut()
+        .map(|(name, vs)| {
+            if identified {
+                vs.sort_by_key(|(v, _)| std::cmp::Reverse(v.arrival));
+            } else {
+                vs.sort_by(|a, b| b.1.total_cmp(&a.1));
+            }
+            let all = q.more.as_deref() == Some(name.as_str());
+            let shown = if all { vs.len() } else { vs.len().min(GROUP_LIMIT) };
+            let thumbs: String = vs[..shown]
+                .iter()
+                .map(|(v, p)| {
+                    let (checked, label) = if identified {
+                        ("", v.arrival.with_timezone(&Helsinki).format("%-d.%-m. %H.%M").to_string())
+                    } else {
+                        (if *p >= PRETICK { " checked" } else { "" }, if v.suggestion.is_some() { pct(*p) } else { "–".into() })
+                    };
+                    format!(
+                        "<label class=thumb><input type=checkbox name=id value=\"{id}\"{checked}><img src=\"/crop/{id}\" loading=lazy alt=\"\"><span>{label}</span><a href=\"/visit/{id}\" title=\"avaa\">↗</a></label>",
+                        id = esc(&v.id)
+                    )
+                })
+                .collect();
+            let more = if shown < vs.len() {
+                format!("<p><a href=\"/ryhmat?tab={tab}&more={}#g-{}\">näytä kaikki {} kpl</a></p>", url_enc(name), url_enc(name), vs.len())
+            } else {
+                String::new()
+            };
+            let is_species = !identified && !["ei lintu", "ei ehdotusta"].contains(&name.as_str());
+            let primary = if is_species { format!("<button name=answer value=\"sp:{n}\" class=top>{n}</button>", n = esc(name)) } else { String::new() };
+            format!(
+                r#"<form method=post action="/bulk" class=group id="g-{anchor}">
+  <input type=hidden name=back value="{back}">
+  <h2>{title} <span class=count>{count}</span> <label class=all><input type=checkbox class=toggle> valitse kaikki</label></h2>
+  <div class=thumbs>{thumbs}</div>{more}
+  <div class=actions>Merkitse valitut: {primary}
+    <button name=answer value=not_a_bird>Ei lintu</button><button name=answer value=unidentifiable>Ei tunnistettava</button>
+    <select name=pick><option value="">valitse laji…</option>{pick}</select><button name=answer value=pick>Merkitse</button>
+    <input name=text list=lajit placeholder="muu laji…" autocomplete=off><button name=answer value=text>Tallenna</button>
+  </div>
+</form>"#,
+                anchor = url_enc(name),
+                pick = pick,
+                title = esc(name),
+                count = vs.len(),
+                back = esc(&back),
+            )
+        })
+        .collect();
+    let (line, banner) = status(&app).await;
+    // `msg` comes from the URL: always escaped, never markup
+    let msg = q.msg.map(|m| format!("<p class=hint>{}</p>", esc(&m))).unwrap_or_default();
+    let tabs = format!(
+        "<nav class=tabs><a href=\"/ryhmat?tab=uudet\"{}>Tunnistamattomat ({n_new})</a><a href=\"/ryhmat?tab=tunnistetut\"{}>Tunnistetut ({n_done})</a></nav>",
+        if identified { "" } else { " class=on" },
+        if identified { " class=on" } else { "" }
+    );
+    let hint = if identified { "Ryhmitelty oman vastauksen mukaan. Valitse väärät ja korjaa ne kerralla." } else { "Ryhmitelty mallin parhaan arvauksen mukaan, varmimmat ensin. Yli 50 %:n arvaukset on valittu valmiiksi." };
+    let empty = if groups.is_empty() { "<p class=done>Ei mitään tässä.</p>" } else { "" };
+    shell("ryhmät", &line, &format!("{banner}{tabs}<p class=meta>{hint}</p>{msg}{empty}{datalist}{body}"), "/ryhmat")
+}
+
+/// Applies one answer to every ticked crop of a group. The form repeats `id`, so it is parsed by hand.
+async fn bulk(State(app): State<Shared>, body: Bytes) -> Response {
+    let (mut ids, mut value, mut text, mut back, mut pick) = (Vec::new(), String::new(), None, "/ryhmat".to_string(), String::new());
+    for (k, v) in form_urlencoded::parse(&body) {
+        match k.as_ref() {
+            "id" => ids.push(v.into_owned()),
+            "answer" => value = v.into_owned(),
+            "text" => text = Some(v.into_owned()),
+            "pick" => pick = v.into_owned(),
+            "back" if v.starts_with("/ryhmat") => back = v.into_owned(), // only ever back to this page
+            _ => {}
+        }
+    }
+    let sep = if back.contains('?') { '&' } else { '?' };
+    let to = |m: &str| Redirect::to(&format!("{back}{sep}msg={}", url_enc(m))).into_response();
+    if ids.is_empty() {
+        return to("Mitään ei ollut valittuna.");
+    }
+    if value == "pick" {
+        // the value comes from the request: resolve() only accepts menu birds and names on BirdLife's list
+        if pick.is_empty() {
+            return to("Valitse laji pudotusvalikosta.");
+        }
+        value = format!("sp:{pick}");
+    }
+    let answer = match resolve(&app, &value, text).await {
+        Ok(a) => a,
+        Err(Rejected::Bad) => return to("Kirjoita laji tai valitse painike."),
+        // the message travels in the URL and is shown as plain text, so drop its markup
+        Err(Rejected::UnknownName(m)) => return to(&strip_tags(&m)),
+    };
+    let (mut ok, mut failed) = (0, Vec::new());
+    for chunk in ids.chunks(8) {
+        let mut set = tokio::task::JoinSet::new();
+        for id in chunk {
+            let (app, id, answer) = (app.clone(), id.clone(), answer.clone());
+            set.spawn(async move { apply(&app, &id, answer).await });
+        }
+        while let Some(r) = set.join_next().await {
+            match r {
+                Ok(Ok(())) => ok += 1,
+                Ok(Err(e)) => failed.push(e),
+                Err(e) => failed.push(e.to_string()),
+            }
+        }
+    }
+    let msg = if failed.is_empty() { format!("Tallennettu {ok} kpl.") } else { format!("Tallennettu {ok} kpl, {} epäonnistui: {}", failed.len(), failed[0]) };
+    to(&msg)
+}
+
+// ---------- statistics ----------
+
+/// Visits (rejected detections excluded) per answer, newest-first counts within `since`.
+fn counts_since<'a>(visits: impl Iterator<Item = &'a Visit>, since: chrono::DateTime<Utc>) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for v in visits.filter(|v| v.arrival >= since) {
+        if let Some(sp) = v.species_field() {
+            *out.entry(sp).or_default() += 1;
+        }
+    }
+    out
+}
+
+fn bar(n: usize, max: usize) -> String {
+    format!("<span class=bar style=\"width:{}%\"></span>", if max == 0 { 0 } else { (n * 100).div_ceil(max) })
+}
+
+async fn stats(State(app): State<Shared>) -> Html<String> {
+    let visits: Vec<Visit> = app.state.lock().await.index.values().cloned().collect();
+    let now = Utc::now();
+    let local_midnight = now.with_timezone(&Helsinki).date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Helsinki).unwrap().with_timezone(&Utc);
+    let (today, week, month) = (
+        counts_since(visits.iter(), local_midnight),
+        counts_since(visits.iter(), now - chrono::Duration::days(7)),
+        counts_since(visits.iter(), now - chrono::Duration::days(30)),
+    );
+    let total = |m: &BTreeMap<String, usize>| m.values().sum::<usize>();
+    let waiting = visits.iter().filter(|v| v.identification.is_none()).count();
+    let tiles = format!(
+        "<div class=tiles><div class=tile><b>{}</b><span>käyntiä tänään</span></div><div class=tile><b>{}</b><span>käyntiä 7 pv</span></div><div class=tile><b>{}</b><span>käyntiä 30 pv</span></div><div class=tile><b>{}</b><span>lajia 30 pv</span></div><div class=tile><b>{waiting}</b><span>odottaa tunnistusta</span></div></div>",
+        total(&today),
+        total(&week),
+        total(&month),
+        month.keys().filter(|k| !["tuntematon", "ei tunnistettava"].contains(&k.as_str())).count(),
+    );
+    let mut species: Vec<(&String, &usize)> = month.iter().collect();
+    species.sort_by(|a, b| b.1.cmp(a.1));
+    let max = species.first().map_or(0, |s| *s.1);
+    let rows: String = species
+        .iter()
+        .map(|(sp, n)| {
+            let last = visits.iter().filter(|v| v.species_field().as_deref() == Some(sp.as_str())).map(|v| v.arrival).max();
+            format!(
+                "<tr><td><a href=\"/kuvat?laji={}\">{}</a></td><td class=n>{}</td><td class=n>{}</td><td class=n>{n}</td><td>{}</td><td class=when>{}</td></tr>",
+                url_enc(sp),
+                esc(sp),
+                today.get(*sp).copied().unwrap_or(0),
+                week.get(*sp).copied().unwrap_or(0),
+                bar(**n, max),
+                last.map(|t| t.with_timezone(&Helsinki).format("%-d.%-m. %H.%M").to_string()).unwrap_or_default()
+            )
+        })
+        .collect();
+    // per day, last 14 days, and per hour of day, last 30 days (all visits)
+    let mut days: BTreeMap<String, usize> = BTreeMap::new();
+    let mut hours = [0usize; 24];
+    for v in visits.iter().filter(|v| v.species_field().is_some()) {
+        let local = v.arrival.with_timezone(&Helsinki);
+        if v.arrival >= now - chrono::Duration::days(14) {
+            *days.entry(local.format("%Y-%m-%d").to_string()).or_default() += 1;
+        }
+        if v.arrival >= now - chrono::Duration::days(30) {
+            hours[chrono::Timelike::hour(&local) as usize] += 1;
+        }
+    }
+    let dmax = days.values().copied().max().unwrap_or(0);
+    let day_rows: String = days
+        .iter()
+        .rev()
+        .map(|(d, n)| format!("<tr><td><a href=\"/kuvat?paiva={d}\">{}.{}.</a></td><td class=n>{n}</td><td>{}</td></tr>", d[8..].trim_start_matches('0'), d[5..7].trim_start_matches('0'), bar(*n, dmax)))
+        .collect();
+    let hmax = hours.iter().copied().max().unwrap_or(0);
+    let hour_rows: String = hours.iter().enumerate().filter(|(_, n)| **n > 0).map(|(h, n)| format!("<tr><td>klo {h:02}</td><td class=n>{n}</td><td>{}</td></tr>", bar(*n, hmax))).collect();
+    let model = {
+        let st = app.state.lock().await;
+        model_card(st.live.as_ref().map_or(crate::train::INAT, |h| &h.name), &st.runs)
+    };
+    let (line, banner) = status(&app).await;
+    shell(
+        "tilastot",
+        &line,
+        &format!(
+            r#"{banner}{tiles}
+<div class=card><h2>Lajit, 30 päivää</h2><table class=t><tr><th>Laji</th><th class=n>Tänään</th><th class=n>7 pv</th><th class=n>30 pv</th><th></th><th class=when>Viimeksi</th></tr>{rows}</table></div>
+<div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class=t>{day_rows}</table></div>
+<div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2><table class=t>{hour_rows}</table></div>
+{model}"#
+        ),
+        "/tilastot",
+    )
+}
+
+/// The nightly training: which model suggests now, and how each candidate scored, newest night first.
+fn model_card(live: &str, runs: &[crate::train::Run]) -> String {
+    let rows: String = runs
+        .iter()
+        .rev()
+        .take(14)
+        .map(|r| {
+            let scores: String = r
+                .scores
+                .iter()
+                .map(|s| {
+                    let t = format!("{} {} / {}", esc(&s.model), pct(s.top1), pct(s.top3));
+                    if s.model == r.chosen { format!("<b>{t}</b><br>") } else { format!("{t}<br>") }
+                })
+                .collect();
+            let scores = if scores.is_empty() { "ei uusia vastauksia, malli ennallaan".into() } else { scores };
+            format!(
+                "<tr><td>{}<br><span class=meta>{} / {}</span></td><td>{scores}</td></tr>",
+                r.at.with_timezone(&Helsinki).format("%-d.%-m."),
+                r.tested,
+                r.answers
+            )
+        })
+        .collect();
+    let rows = if rows.is_empty() { "<tr><td colspan=2>Ei vielä opetettu: ensimmäinen kierros ajetaan klo 3 jälkeen.</td></tr>".into() } else { rows };
+    format!(
+        r#"<div class=card><h2>Tunnistusmalli</h2><p>Ehdotukset tekee nyt <b>{}</b>. Joka yö opetetaan uusi malli kaikilla vastauksilla. Se otetaan käyttöön, jos se osuu vähintään yhtä usein oikeaan kuin nykyinen niissä vastauksissa, joita nykyinen ei ole vielä nähnyt.</p>
+<p class=meta>Yön alla: testatut / kaikki vastaukset. Prosentit: oikea laji ensimmäisenä / kolmen ehdotuksen joukossa. Lihavoitu malli valittiin.</p>
+<table class=t><tr><th>Yö</th><th>Mallit</th></tr>{rows}</table></div>"#,
+        esc(live)
+    )
+}
+
+// ---------- gallery ----------
+
+#[derive(Deserialize)]
+struct GalleryQuery {
+    laji: Option<String>,
+    paiva: Option<String>,
+    sivu: Option<usize>,
+}
+
+const PAGE: usize = 48;
+
+async fn gallery(State(app): State<Shared>, Query(q): Query<GalleryQuery>) -> Html<String> {
+    let laji = q.laji.filter(|s| !s.is_empty());
+    let paiva = q.paiva.filter(|s| !s.is_empty());
+    let (mut shown, choices): (Vec<Visit>, Vec<String>) = {
+        let st = app.state.lock().await;
+        let mut choices: Vec<String> = st.index.values().map(answer_text).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        choices.sort();
+        let shown = st
+            .index
+            .values()
+            .filter(|v| laji.as_deref().is_none_or(|l| answer_text(v) == l))
+            .filter(|v| paiva.as_deref().is_none_or(|d| v.arrival.with_timezone(&Helsinki).format("%Y-%m-%d").to_string() == d))
+            .cloned()
+            .collect();
+        (shown, choices)
+    };
+    shown.sort_by_key(|v| std::cmp::Reverse(v.arrival));
+    let count = shown.len();
+    let page = q.sivu.unwrap_or(0).min(count.saturating_sub(1) / PAGE);
+    let tiles: String = shown
+        .iter()
+        .skip(page * PAGE)
+        .take(PAGE)
+        .map(|v| {
+            format!(
+                "<a href=\"/visit/{id}\"><img src=\"/crop/{id}\" loading=lazy alt=\"\"><b>{}</b> <span>{}</span></a>",
+                esc(&answer_text(v)),
+                v.arrival.with_timezone(&Helsinki).format("%-d.%-m. %H.%M"),
+                id = esc(&v.id)
+            )
+        })
+        .collect();
+    let options: String = choices
+        .iter()
+        .map(|c| format!("<option value=\"{0}\"{1}>{0}</option>", esc(c), if laji.as_deref() == Some(c.as_str()) { " selected" } else { "" }))
+        .collect();
+    let link = |p: usize| format!("/kuvat?laji={}&paiva={}&sivu={p}", url_enc(laji.as_deref().unwrap_or("")), url_enc(paiva.as_deref().unwrap_or("")));
+    let pages = count.div_ceil(PAGE).max(1);
+    let pager = format!(
+        "<div class=pager>{}<span>sivu {} / {pages} · {count} kuvaa</span>{}</div>",
+        if page > 0 { format!("<a href=\"{}\">← uudemmat</a>", link(page - 1)) } else { String::new() },
+        page + 1,
+        if page + 1 < pages { format!("<a href=\"{}\">vanhemmat →</a>", link(page + 1)) } else { String::new() }
+    );
+    let (line, banner) = status(&app).await;
+    shell(
+        "kuvat",
+        &line,
+        &format!(
+            r#"{banner}<form class=filters method=get action="/kuvat"><select name=laji><option value="">kaikki lajit</option>{options}</select><input type=date name=paiva value="{}"><button>Näytä</button><a href="/kuvat">tyhjennä</a></form>
+<div class=gal>{tiles}</div>{pager}"#,
+            esc(paiva.as_deref().unwrap_or(""))
+        ),
+        "/kuvat",
+    )
+}
+
+// ---------- layout ----------
+
+fn shell(title: &str, status_line: &str, body: &str, active: &str) -> Html<String> {
+    let nav: String = [("/", "Yksi kerrallaan"), ("/ryhmat", "Ryhmät"), ("/tilastot", "Tilastot"), ("/kuvat", "Kuvat")]
+        .iter()
+        .map(|(href, name)| format!("<a href=\"{href}\"{}>{name}</a>", if *href == active { " class=on" } else { "" }))
+        .collect();
+    Html(format!(
+        r#"<!doctype html><html lang=fi><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Lintulauta – {title}</title>
+<style>
+body{{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f4f4f2;color:#191919}}
+header{{padding:10px 16px;background:#fff;border-bottom:1px solid #e3e3e0;display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:center}}
+header nav{{display:flex;flex-wrap:wrap;gap:4px 14px}} header nav a{{color:#666;text-decoration:none;white-space:nowrap}} header nav a.on{{color:#191919;font-weight:600}}
+header>span{{color:#666;white-space:nowrap}}
+main{{padding:16px;max-width:1100px;margin:auto}}
+.warn{{background:#fff3e0;border:1px solid #b26b00;color:#7a4a00;padding:8px 12px;border-radius:8px;margin-bottom:12px}}
+.visit{{display:grid;grid-template-columns:minmax(240px,420px) 1fr;gap:20px;align-items:start}}
+@media (max-width:700px){{.visit{{grid-template-columns:1fr}}}}
+.crop{{width:100%;border-radius:10px;background:#ddd}}
+@media (max-width:700px){{.crop{{max-height:42vh;max-height:42dvh;object-fit:contain;background:none}}}}
+.species{{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:6px}}
+button{{font:inherit;padding:8px 10px;border:1px solid #8c8c88;border-radius:8px;background:#fff;cursor:pointer;text-align:left}}
+button:hover{{border-color:#257de0}}
+kbd{{font:11px monospace;color:#666;border:1px solid #ddd;border-radius:4px;padding:0 4px;margin-right:6px}}
+@media (hover:none) and (pointer:coarse){{kbd{{display:none}}}}
+button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid #257de0;outline-offset:2px}}
+@media (pointer:coarse){{button{{min-height:44px}}}}
+.special,.other{{display:flex;gap:6px;margin-top:10px}} .special{{margin-bottom:16px}} .special button{{flex:1;background:#eceae4;border-style:dashed}} input[name=text]{{flex:1;min-width:140px;font:inherit;font-size:16px;padding:8px;border:1px solid #cfcfca;border-radius:8px}}
+.suggest{{margin:0 0 12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:#666}}
+.top{{border:2px solid #257de0;font-weight:600}} .p{{color:#666;font-weight:400}} .unsure{{color:#8a5200;font-size:13px}}
+.meta{{color:#666;margin:0 0 10px}} .hint{{background:#e8f1fc;padding:8px;border-radius:8px}}
+.notice{{min-height:44px;margin:0 0 8px;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;background:#e8f1fc;border-radius:8px;padding:0 10px}} .notice:empty{{background:none}}
+.notice a.fix{{display:inline-block;padding:8px 14px;border:1px solid #257de0;border-radius:8px;background:#fff;color:#1b5fb0;text-decoration:none;font-weight:600}} .done{{font-size:20px}}
+.recent{{display:flex;gap:8px;overflow-x:auto;margin-top:24px;padding-top:12px;border-top:1px solid #e3e3e0}}
+.recent a{{text-decoration:none;color:#191919;font-size:12px;text-align:center;width:90px;flex:none}}
+.recent img{{width:90px;height:90px;object-fit:cover;border-radius:8px;display:block}}
+.tabs{{display:flex;gap:8px;margin-bottom:10px}} .tabs a{{padding:6px 12px;border-radius:999px;border:1px solid #cfcfca;color:#191919;text-decoration:none;background:#fff}} .tabs a.on{{border-color:#257de0;font-weight:600}}
+.group{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin:0 0 14px}}
+.group h2{{font-size:17px;margin:0 0 10px;display:flex;gap:10px;align-items:baseline}} .count{{color:#666;font-weight:400}} .all{{margin-left:auto;font-size:13px;font-weight:400;color:#666}}
+.thumbs{{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}}
+.thumb{{position:relative;font-size:12px;color:#666;text-align:center;cursor:pointer}}
+.thumb input{{position:absolute;left:6px;top:6px;width:18px;height:18px}}
+.thumb img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;opacity:.45;outline:3px solid transparent}}
+.thumb input:checked ~ img{{opacity:1;outline-color:#257de0}}
+.thumb a{{position:absolute;right:6px;top:4px;color:#fff;text-shadow:0 0 3px #000;text-decoration:none}}
+.actions{{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;color:#666}}
+.tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}}
+.tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
+.card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}} .card h2{{font-size:16px;margin:0 0 8px}}
+table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}}
+.bar{{display:inline-block;max-width:100%;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
+.filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #cfcfca;border-radius:8px}}
+.gal{{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}} .gal a{{text-decoration:none;color:#191919;font-size:12px}} .gal img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}} .gal span{{color:#666}}
+.pager{{display:flex;gap:12px;margin-top:12px}}
+@media (max-width:700px){{.t .when{{display:none}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
+</style></head><body>
+<header><nav>{nav}</nav><span>{status_line}</span></header>
+<main>{body}</main>
+<script>
+if (location.search.startsWith("?saved=")) history.replaceState(null, "", "/");
+document.addEventListener("keydown", e => {{
+  if (e.target.closest("input[name=text]")) {{
+    // Enter in a text box saves that text, not the pre-selected suggestion
+    if (e.key === "Enter") {{ e.preventDefault(); e.target.closest("form").querySelector('button[value="text"]').click(); }}
+    return;
+  }}
+  if (e.target.closest("input")) return;
+  const b = document.querySelector(`button[data-key="${{e.key}}"]`);
+  if (b) {{ b.click(); }}
+}});
+document.querySelectorAll(".toggle").forEach(t => t.addEventListener("change", () =>
+  t.closest("form").querySelectorAll("input[name=id]").forEach(c => c.checked = t.checked)));
+</script></body></html>"#
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_leave_out_rejected_and_old_visits() {
+        let at = |s: &str| s.parse::<chrono::DateTime<Utc>>().unwrap();
+        let mk = |id: &str, t: &str, a: Option<Answer>| {
+            let mut v = Visit { id: id.into(), camera: "feeder".into(), arrival: at(t), departure: None, score: None, bbox: None, identification: None, history: vec![], suggestion: None };
+            if let Some(a) = a {
+                v.identify(a, Utc::now());
+            }
+            v
+        };
+        let vs = [
+            mk("a", "2026-12-14T10:00:00Z", Some(Answer::Species { finnish: "talitiainen".into(), scientific: None })),
+            mk("b", "2026-12-14T11:00:00Z", Some(Answer::NotABird)),
+            mk("c", "2026-12-14T12:00:00Z", None),
+            mk("d", "2026-12-01T12:00:00Z", Some(Answer::Species { finnish: "talitiainen".into(), scientific: None })),
+        ];
+        let c = counts_since(vs.iter(), at("2026-12-10T00:00:00Z"));
+        assert_eq!(c.get("talitiainen"), Some(&1));
+        assert_eq!(c.get("tuntematon"), Some(&1));
+        assert_eq!(c.values().sum::<usize>(), 2, "the rejected detection is not a visit");
+    }
+
+    #[test]
+    fn the_menu_follows_use_and_keeps_all_birds() {
+        let counts: BTreeMap<String, usize> = [("mustarastas", 180), ("talitiainen", 368), ("viherpeippo", 81)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let menu = menu_by_use(&counts);
+        let top: Vec<&str> = menu.iter().take(3).map(|(f, _)| *f).collect();
+        assert_eq!(top, ["talitiainen", "mustarastas", "viherpeippo"]);
+        assert_eq!(menu.len(), names::MENU.len(), "no bird is lost");
+        // birds with no visits keep their fixed order after the used ones
+        let rest: Vec<&str> = menu.iter().skip(3).map(|(f, _)| *f).collect();
+        let fixed: Vec<&str> = names::MENU.iter().map(|(f, _)| *f).filter(|f| !top.contains(f)).collect();
+        assert_eq!(rest, fixed);
+        assert_eq!(menu_by_use(&BTreeMap::new()), names::MENU.to_vec(), "no data keeps the fixed order");
+    }
+
+    fn visit_at(id: &str, arrival: chrono::DateTime<Utc>, answer: Option<Answer>) -> Visit {
+        let mut v = Visit { id: id.into(), camera: "feeder".into(), arrival, departure: None, score: None, bbox: None, identification: None, history: vec![], suggestion: None };
+        if let Some(a) = answer {
+            v.identify(a, Utc::now());
+        }
+        v
+    }
+
+    fn species(f: &str) -> Option<Answer> {
+        Some(Answer::Species { finnish: f.into(), scientific: None })
+    }
+
+    #[test]
+    fn the_menu_order_ignores_today_so_it_holds_still_while_labelling() {
+        let now = Utc::now();
+        let vs = [
+            visit_at("old1", now - chrono::Duration::days(3), species("mustarastas")),
+            visit_at("old2", now - chrono::Duration::days(4), species("mustarastas")),
+            visit_at("old3", now - chrono::Duration::days(5), species("talitiainen")),
+            visit_at("today", now, species("talitiainen")),
+            visit_at("ancient", now - chrono::Duration::days(60), species("talitiainen")),
+        ];
+        let c = menu_counts(vs.iter());
+        assert_eq!(c.get("mustarastas"), Some(&2));
+        assert_eq!(c.get("talitiainen"), Some(&1), "today's and the 60-day-old answer are left out");
+    }
+
+    #[test]
+    fn the_saved_line_escapes_hostile_input() {
+        let v = visit_at("a&b#<script>", Utc::now(), Some(Answer::Species { finnish: "<img src=x onerror=alert(1)>".into(), scientific: None }));
+        let note = saved_note(&v);
+        assert!(!note.contains("<script>") && !note.contains("<img"), "{note}");
+        assert!(note.contains("/visit/a%26b%23%3Cscript%3E"), "the id is URL-encoded in the link: {note}");
+        assert!(note.contains("korjaa"));
+    }
+
+    #[test]
+    fn a_weak_top_guess_is_not_preselected() {
+        let g = |f: &str, p: f64| store::Guess { finnish: f.into(), scientific: String::new(), p };
+        let with = |guesses: Vec<store::Guess>| {
+            let mut v = visit_at("a", Utc::now(), None);
+            v.suggestion = Some(store::Suggestion { model: "m".into(), at: Utc::now(), guesses });
+            suggestion_html(&v)
+        };
+        let weak = with(vec![g("ei lintu", 0.06), g("harakka", 0.01)]);
+        assert!(!weak.contains("class=top") && !weak.contains("data-key=Enter"), "{weak}");
+        let strong = with(vec![g("talitiainen", 0.8), g("sinitiainen", 0.1)]);
+        assert!(strong.contains("class=top") && strong.contains("data-key=Enter"), "{strong}");
+    }
+
+    #[test]
+    fn bars_scale_to_their_cell() {
+        assert!(bar(5, 10).contains("width:50%"));
+        assert!(bar(10, 10).contains("width:100%"));
+        assert!(bar(0, 0).contains("width:0%"));
+    }
+
+    #[test]
+    fn phone_layout_rules_are_in_the_stylesheet() {
+        let html = shell("t", "", "", "/").0;
+        for rule in ["@media (pointer:coarse){button{min-height:44px}}", ".t .when{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
+            assert!(html.contains(rule), "missing {rule}");
+        }
+    }
+
+    #[test]
+    fn key_hints_are_hidden_on_touch_screens() {
+        // the number-key shortcuts mean nothing on a phone, where nothing can hover
+        let html = shell("t", "", "", "/").0;
+        assert!(html.contains("@media (hover:none) and (pointer:coarse){kbd{display:none}}"));
+    }
+
+    #[test]
+    fn url_messages_lose_their_markup() {
+        assert_eq!(strip_tags("Tarkoititko <button name=answer value=\"sp:talitiainen\">talitiainen</button>?"), "Tarkoititko talitiainen?");
+        assert_eq!(esc("<script>x</script>"), "&lt;script&gt;x&lt;/script&gt;");
+    }
+}

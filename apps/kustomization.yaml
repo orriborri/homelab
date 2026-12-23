@@ -1,6 +1,7 @@
 resources:
   - actual/
   - audiobookshelf/
+  - babybuddy/
   - calibre/
   - hermes/
   - second-brain/
@@ -14,6 +15,7 @@ resources:
   - kitchenowl/
   - mealie/
   - mosquitto/
+  - frigate/
   - n8n/
 
 

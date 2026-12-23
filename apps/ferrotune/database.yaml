@@ -1,0 +1,30 @@
+# Ferrotune's own login and database on shared-postgres (docs/shared-postgresql.md).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: ferrotune
+  namespace: default
+spec:
+  cluster:
+    name: shared-postgres
+  name: ferrotune
+  login: true
+  passwordSecret:
+    name: ferrotune-postgres
+  databaseRoleReclaimPolicy: retain
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: ferrotune
+  namespace: default
+spec:
+  cluster:
+    name: shared-postgres
+  name: ferrotune
+  owner: ferrotune
+  databaseReclaimPolicy: retain
+  permissions:
+    connect:
+      - name: public
+        type: revoke

@@ -42,3 +42,4 @@ resources:
   - grocy.yaml
   - grocy-stocker.yaml
   - firefly.yaml
+  - babybuddy.yaml

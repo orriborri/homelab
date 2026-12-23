@@ -26,8 +26,10 @@ resources:
   - infrastructure/rtl433.yaml
   - infrastructure/bluetooth.yaml
   - apps/mosquitto.yaml
+  - apps/frigate.yaml
   - apps/grocy.yaml
   - apps/grocy-stocker.yaml
+  - apps/pbe-influx.yaml
   - apps/hermes.yaml
   - apps/pasta.yaml
   - apps/second-brain.yaml
@@ -37,3 +39,6 @@ resources:
   - infrastructure/shared-postgres.yaml
   - apps/sump-it.yaml
   - apps/baby-monitor.yaml
+  - apps/babybuddy.yaml
+  - apps/jellyfin.yaml
+  - apps/ferrotune.yaml

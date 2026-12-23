@@ -23,10 +23,16 @@ spec:
   chart:
     spec:
       chart: cloudnative-pg
-      version: "0.29.2"
+      version: "0.30.0"
       sourceRef:
         kind: HelmRepository
         name: cloudnative-pg
   values:
     crds:
       create: true
+    resources:
+      requests:
+        cpu: 10m
+        memory: 48Mi
+      limits:
+        memory: 96Mi

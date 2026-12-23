@@ -1,0 +1,52 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pbe-influx
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pbe-influx
+              image: ghcr.io/orriborri/homelab-pbe-influx:ab5ef22492f683da6524cf018e2c7aef90526af2@sha256:a1282a45852c80df77054b34159909481c81e08762840f16356dacb2f0908d83
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              env:
+                - name: INFLUX_URL
+                  value: http://influxdb:8086
+                - name: INFLUX_ORG
+                  value: homelab
+                - name: INFLUX_BUCKET
+                  value: homeassistant
+                - name: INFLUX_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: influxdb-homeassistant
+                      key: write-token
+                - name: PBE_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: pbe-credentials
+                      key: username
+                - name: PBE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: pbe-credentials
+                      key: password
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 128Mi}

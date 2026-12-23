@@ -1,0 +1,44 @@
+name: bird-counter-image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/bird-counter-image.yaml
+      - apps/frigate/counter/Dockerfile
+      - apps/frigate/counter/Cargo.toml
+      - apps/frigate/counter/src/**
+      - apps/frigate/counter/Cargo.lock
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: bird-counter-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}-bird-counter:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test --manifest-path apps/frigate/counter/Cargo.toml
+      - name: Build image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$IMAGE" apps/frigate/counter
+      - name: Publish image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"

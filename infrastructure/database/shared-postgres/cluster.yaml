@@ -25,4 +25,7 @@ spec:
     pg_hba:
       # Add a database/role pair here when onboarding another application.
       - hostssl sump_it sump_it all scram-sha-256
+      - hostssl ferrotune ferrotune all scram-sha-256
+      # sqlx checks that the database exists through the maintenance database at startup.
+      - hostssl postgres ferrotune all scram-sha-256
       - host all all all reject

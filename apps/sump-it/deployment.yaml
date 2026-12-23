@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: sump-it
 spec:
-  replicas: 1
+  replicas: 0 # disabled 2026-12-07 to free CPU; set back to 1 to re-enable
   selector:
     matchLabels:
       app: sump-it

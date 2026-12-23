@@ -1,0 +1,237 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: frigate-data
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: syno-storage # sqlite db: keep off NFS
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: frigate-media
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: syno-storage # NAS NFS refused connections on 2026-12-07
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frigate
+  namespace: default
+spec:
+  selector:
+    app: frigate
+  ports:
+    - name: http
+      port: 80
+      targetPort: 5000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: frigate-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: ${LETSENCRYPT_CLUSTER_ISSUER}
+spec:
+  ingressClassName: private
+  tls:
+    - hosts:
+        - frigate.orriborri.com
+      secretName: frigate-tls
+  rules:
+    - host: frigate.orriborri.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frigate
+                port:
+                  number: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frigate
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: frigate
+  template:
+    metadata:
+      labels:
+        app: frigate
+    spec:
+      initContainers:
+        # Frigate rewrites config.yml in place, so copy it onto the writable volume
+        - name: seed-config
+          image: busybox:1.38
+          command: [sh, -c, 'cp /seed/config.yml /config/config.yml']
+          volumeMounts:
+            - {name: seed, mountPath: /seed}
+            - {name: data, mountPath: /config}
+      containers:
+        - name: frigate
+          image: ghcr.io/blakeblackshear/frigate:0.18.4
+          envFrom:
+            - secretRef:
+                name: frigate-env
+          env:
+            - name: TZ
+              value: "Europe/Helsinki"
+          ports:
+            - containerPort: 5000
+          volumeMounts:
+            - {name: data, mountPath: /config}
+            - {name: media, mountPath: /media/frigate}
+            - {name: shm, mountPath: /dev/shm}
+          resources:
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {cpu: 1500m, memory: 4Gi} # leave worker-1's 2 vCPUs some room for ingress and MQTT
+          readinessProbe:
+            httpGet: {path: /api/version, port: 5000}
+            initialDelaySeconds: 30
+      volumes:
+        - name: seed
+          configMap: {name: frigate-config}
+        - name: data
+          persistentVolumeClaim: {claimName: frigate-data}
+        - name: media
+          persistentVolumeClaim: {claimName: frigate-media}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 256Mi}
+---
+# Crops + JSON live on the NAS at HomeLab/birds (map #625, ticket #657). A fixed path with Retain,
+# not the homelab-nfs provisioner, so deleting the app or claim never touches the record.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: bird-crops
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - nfsvers=4.1
+    - soft # fail instead of hanging when the NAS is away; the service retries from Frigate
+    - timeo=150
+    - retrans=3
+  nfs:
+    server: 192.168.1.244
+    path: /volume3/HomeLab
+  claimRef:
+    namespace: default
+    name: bird-crops
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bird-crops
+  namespace: default
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: bird-crops
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bird-service
+  namespace: default
+spec:
+  selector:
+    app: bird-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bird-service-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: ${LETSENCRYPT_CLUSTER_ISSUER}
+spec:
+  ingressClassName: private
+  tls:
+    - hosts:
+        - birds.orriborri.com
+      secretName: birds-tls
+  rules:
+    - host: birds.orriborri.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bird-service
+                port:
+                  number: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bird-service
+  namespace: default
+spec:
+  replicas: 1 # one writer per visit file
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bird-service
+  template:
+    metadata:
+      labels:
+        app: bird-service
+    spec:
+      initContainers:
+        # The NAS squashes every writer to its admin user and refuses chown; an open folder lets
+        # the service (uid 65532) write. The share itself is only reachable from the homelab.
+        - name: prepare-nas
+          image: busybox:1.38
+          command: [sh, -c, 'mkdir -p /nas/birds && chmod 0777 /nas/birds']
+          volumeMounts:
+            - {name: nas, mountPath: /nas}
+      containers:
+        - name: bird-service
+          image: ghcr.io/orriborri/homelab-bird-counter:a9aac02b8293da44bb317cb55f32ff5528bb6241@sha256:7d6bea7be437ce92b450484ba5c78e84735f3c453ae0e479267d05691dea9c61
+          env:
+            - name: INFLUX_TOKEN
+              valueFrom:
+                secretKeyRef: {name: frigate-env, key: INFLUX_TOKEN}
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            - {name: nas, mountPath: /data, subPath: birds}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: nas
+          persistentVolumeClaim: {claimName: bird-crops}

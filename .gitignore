@@ -6,3 +6,9 @@
 /bootstrap/github-deploy.key
 /bootstrap/github-deploy.key.pub
 .decrypted~*
+/talosconfig
+/talosconfig.*
+/.claude/
+/controlplane.yaml
+/worker.yaml
+/wger-secrets-to-add.yaml
