@@ -4,6 +4,7 @@ mod model;
 mod names;
 mod store;
 mod train;
+mod weather;
 mod web;
 
 use chrono::{DateTime, TimeZone, Utc};
@@ -119,6 +120,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(names_loop(app.clone()));
     tokio::spawn(suggest_loop(app.clone()));
     tokio::spawn(train_loop(app.clone()));
+    tokio::spawn(weather::weather_loop(app.clone()));
     let listener = tokio::net::TcpListener::bind(env("LISTEN", "0.0.0.0:8080")).await?;
     axum::serve(listener, web::router(app)).await?;
     Ok(())
@@ -414,6 +416,11 @@ pub fn suggestion_line(v: &Visit) -> Option<String> {
 
 pub async fn influx_write(app: &App, visits: &[Visit]) -> anyhow::Result<()> {
     let lines: Vec<String> = visits.iter().flat_map(|v| [line(v), suggestion_line(v)]).flatten().collect();
+    influx_lines(app, &lines).await
+}
+
+/// Writes line-protocol lines to the birds bucket, 5000 at a time.
+pub async fn influx_lines(app: &App, lines: &[String]) -> anyhow::Result<()> {
     for chunk in lines.chunks(5000) {
         app.http
             .post(format!("{}/api/v2/write", app.cfg.influx))
