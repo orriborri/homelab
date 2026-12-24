@@ -35,6 +35,8 @@ pub struct State {
     /// The retrained head suggestions come from; None means the iNat model's own guesses.
     pub live: Option<Arc<train::Head>>,
     pub runs: Vec<train::Run>,
+    /// FMI hours fetched since start (the weather loop refills from FMI_SINCE after every restart).
+    pub weather: weather::Hours,
 }
 
 pub struct App {
@@ -88,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
     let app: Shared = Arc::new(App {
         cfg,
         http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
-        state: Mutex::new(State { index, nas_ok, frigate_ok: true, names: None, names_failed: false, restore: store::Restore::new(), live: live.map(Arc::new), runs }),
+        state: Mutex::new(State { index, nas_ok, frigate_ok: true, names: None, names_failed: false, restore: store::Restore::new(), live: live.map(Arc::new), runs, weather: Default::default() }),
         classifier,
         write: Mutex::new(()),
     });

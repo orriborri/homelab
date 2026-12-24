@@ -2,12 +2,16 @@
 //! `weather`, so the dashboard can show it next to the visits. No API key is needed.
 //! The station is the nearest full FMI weather station to the feeder (Porvoo Harabacka, 101028).
 use crate::{influx_lines, Shared};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono_tz::Europe::Helsinki;
 use std::collections::BTreeMap;
 
 /// FMI parameter names, stored under the same names: temperature °C, wind and gust m/s, wind direction °,
 /// humidity %, precipitation mm/h, snow depth cm, sea-level pressure hPa, cloud cover in eighths,
 /// visibility m, present-weather code (WaWa).
+/// Hourly values per time, kept for the Tilastot page.
+pub type Hours = BTreeMap<DateTime<Utc>, Vec<(String, f64)>>;
+
 const PARAMS: &str = "t2m,ws_10min,wg_10min,wd_10min,rh,r_1h,snow_aws,p_sea,n_man,vis,wawa";
 
 pub async fn weather_loop(app: Shared) {
@@ -62,13 +66,16 @@ async fn fetch(app: &Shared, station: &str, from: DateTime<Utc>, to: DateTime<Ut
     if xml.contains("ExceptionReport") {
         anyhow::bail!("FMI refused the query: {}", xml.chars().take(300).collect::<String>());
     }
-    let lines = lines(station, &parse(&xml));
+    let hours = parse(&xml);
+    let lines = lines(station, &hours);
+    // the page gets the hours even while InfluxDB is down
+    app.state.lock().await.weather.extend(hours);
     influx_lines(app, &lines).await?;
     Ok(lines.len())
 }
 
 /// `(time, parameter, value)` from FMI's "simple" observation format; missing values (`NaN`) are dropped.
-fn parse(xml: &str) -> BTreeMap<DateTime<Utc>, Vec<(String, f64)>> {
+fn parse(xml: &str) -> Hours {
     let tag = |s: &str, name: &str| -> Option<String> {
         let open = format!("<BsWfs:{name}>");
         let start = s.find(&open)? + open.len();
@@ -86,8 +93,34 @@ fn parse(xml: &str) -> BTreeMap<DateTime<Utc>, Vec<(String, f64)>> {
     out
 }
 
+/// One local day's weather: lowest and highest temperature, and rain summed over the hours that report it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Day {
+    pub t_min: Option<f64>,
+    pub t_max: Option<f64>,
+    pub rain: Option<f64>,
+}
+
+pub fn days(hours: &Hours) -> BTreeMap<NaiveDate, Day> {
+    let mut out: BTreeMap<NaiveDate, Day> = BTreeMap::new();
+    for (t, values) in hours {
+        let day = out.entry(t.with_timezone(&Helsinki).date_naive()).or_default();
+        for (k, x) in values {
+            match k.as_str() {
+                "t2m" => {
+                    day.t_min = Some(day.t_min.map_or(*x, |m| m.min(*x)));
+                    day.t_max = Some(day.t_max.map_or(*x, |m| m.max(*x)));
+                }
+                "r_1h" => day.rain = Some(day.rain.unwrap_or(0.0) + x.max(0.0)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// One line per hour: `weather,station=<fmisid> t2m=-3.2,ws_10min=4.1 <ns>`.
-fn lines(station: &str, hours: &BTreeMap<DateTime<Utc>, Vec<(String, f64)>>) -> Vec<String> {
+fn lines(station: &str, hours: &Hours) -> Vec<String> {
     hours
         .iter()
         .filter(|(_, v)| !v.is_empty())
@@ -118,5 +151,17 @@ mod tests {
     fn fmi_hours_become_one_line_each_without_missing_values() {
         let l = lines("101028", &parse(SAMPLE));
         assert_eq!(l, ["weather,station=101028 t2m=-3.2,ws_10min=4.1 1797066000000000000", "weather,station=101028 t2m=-2.9 1797069600000000000"]);
+    }
+
+    #[test]
+    fn a_day_is_split_at_helsinki_midnight() {
+        let mut h = parse(SAMPLE);
+        // 22:30Z is 00:30 the next day in Helsinki
+        h.insert("2026-12-12T22:00:00Z".parse().unwrap(), vec![("t2m".into(), -9.0), ("r_1h".into(), 0.4)]);
+        h.insert("2026-12-12T11:00:00Z".parse().unwrap(), vec![("r_1h".into(), 1.2)]);
+        let d = days(&h);
+        let day = |s: &str| &d[&s.parse::<NaiveDate>().unwrap()];
+        assert_eq!(day("2026-12-12"), &Day { t_min: Some(-3.2), t_max: Some(-2.9), rain: Some(1.2) });
+        assert_eq!(day("2026-12-13"), &Day { t_min: Some(-9.0), t_max: Some(-9.0), rain: Some(0.4) });
     }
 }
