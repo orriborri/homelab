@@ -218,7 +218,7 @@ spec:
             - {name: nas, mountPath: /nas}
       containers:
         - name: bird-service
-          image: ghcr.io/orriborri/homelab-bird-counter:2d0a828671d5bb003acddc908130ddae6b93644e@sha256:666b2331190ecac9dc3aad613571fc86dc3b92d41537c8f005f3854df8fe4dd0
+          image: ghcr.io/orriborri/homelab-bird-counter:8611c040c54f63c42522599e789fe52c1efc8cf9@sha256:d625f9c081578be6037db713aa7c840f99e208b4e6376af2d529888e40ffe953
           env:
             - name: INFLUX_TOKEN
               valueFrom:
