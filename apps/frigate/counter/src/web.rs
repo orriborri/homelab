@@ -641,12 +641,28 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         }
     }
     let dmax = days.values().copied().max().unwrap_or(0);
+    let weather = crate::weather::days(&app.state.lock().await.weather);
+    // "−6…−2° · 1,2 mm": FMI Porvoo, the day's lowest and highest temperature and its rain
+    let num = |x: f64, digits: usize| format!("{x:.digits$}").replace('-', "−").replace('.', ",");
+    let sky = |d: &str| -> String {
+        let Some(w) = d.parse().ok().and_then(|d: chrono::NaiveDate| weather.get(&d)) else { return String::new() };
+        let t = match (w.t_min, w.t_max) {
+            (Some(lo), Some(hi)) if num(lo, 0) == num(hi, 0) => format!("{}°", num(lo, 0)),
+            (Some(lo), Some(hi)) => format!("{}…{}°", num(lo, 0), num(hi, 0)),
+            _ => String::new(),
+        };
+        let rain = match w.rain {
+            Some(r) if r >= 0.05 => format!("{}{} mm", if t.is_empty() { "" } else { " · " }, num(r, 1)),
+            _ => String::new(),
+        };
+        t + &rain
+    };
     let day_rows: String = days
         .iter()
         .rev()
         .map(|(d, n)| {
             let so_far = if *d == today_local.format("%Y-%m-%d").to_string() { " <span class=sofar>tähän asti</span>" } else { "" };
-            format!("<tr><td><a href=\"/kuvat?paiva={d}\">{}.{}.</a>{so_far}</td><td class=n>{n}</td><td>{}</td></tr>", d[8..].trim_start_matches('0'), d[5..7].trim_start_matches('0'), bar(*n, dmax))
+            format!("<tr><td><a href=\"/kuvat?paiva={d}\">{}.{}.</a>{so_far}</td><td class=n>{n}</td><td>{}</td><td class=sky>{}</td></tr>", d[8..].trim_start_matches('0'), d[5..7].trim_start_matches('0'), bar(*n, dmax), sky(d))
         })
         .collect();
     let hmax = hours.iter().copied().max().unwrap_or(0);
@@ -677,7 +693,7 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
         &format!(
             r#"{banner}{tiles}
 <div class=card><h2>Lajit, 30 päivää</h2><table class="t tight"><thead><tr><th scope=col>Laji</th><th scope=col class=n>Tänään</th><th scope=col class=n>7 pv</th><th scope=col class=n>30 pv</th><th></th><th scope=col class=when>Viimeksi</th></tr></thead><tbody>{rows}</tbody></table></div>
-<div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class="t tight"><thead><tr><th scope=col>Päivä</th><th scope=col class=n>Käynnit</th><th></th></tr></thead><tbody>{day_rows}</tbody></table></div>
+<div class=card><h2>Käynnit päivittäin, 14 päivää</h2><table class="t tight"><thead><tr><th scope=col>Päivä</th><th scope=col class=n>Käynnit</th><th></th><th scope=col>Sää</th></tr></thead><tbody>{day_rows}</tbody></table><p class=sofar>Sää: Ilmatieteen laitos, Porvoo Harabacka. Kameran rajaus muuttui 13., 15. ja 21.12., joten käyntejä ei voi verrata sään yli niiden välillä.</p></div>
 <div class=card><h2>Käynnit kellonajan mukaan, 30 päivää</h2>{hour_chart}<table class="t tight"><thead><tr><th scope=col>Tunti</th><th scope=col class=n>Tänään</th><th scope=col class=n>30 pv</th><th></th></tr></thead><tbody>{hour_rows}</tbody></table></div>
 {model}"#
         ),
@@ -885,7 +901,7 @@ button:focus-visible,input:focus-visible,a:focus-visible{{outline:2px solid #257
 .tiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}}
 .tile{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:10px 14px}} .tile.wait{{color:inherit;text-decoration:none}} .tile.wait b{{color:#1b5fb0}} .tile b{{display:block;font-size:26px}} .tile span{{color:#666;font-size:13px}}
 .card{{background:#fff;border:1px solid #e3e3e0;border-radius:10px;padding:12px 14px;margin-bottom:14px;overflow-x:auto}} .card h2{{font-size:17px;margin:0 0 8px}}
-table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t td.today{{font-weight:700}} .t .last{{display:none}} details.meta summary{{cursor:pointer;color:#1b5fb0}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}}
+table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}} .t th,.t td{{text-align:left;padding:4px 6px;border-bottom:1px solid #eee}} .t th{{color:#666;font-weight:500;font-size:13px;white-space:nowrap}} .t td.n{{text-align:right}} .t td.today{{font-weight:700}} .t .last{{display:none}} details.meta summary{{cursor:pointer;color:#1b5fb0}} .t a{{color:#1b5fb0;text-decoration:none}} .t a:hover{{text-decoration:underline}} .t td:has(.bar){{width:40%}} .t td.sky{{white-space:nowrap;color:#666;font-size:13px}}
 .bar{{display:inline-block;max-width:100%;height:10px;border-radius:0 4px 4px 0;background:#257de0;vertical-align:middle}}
 .filters{{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}} .filters select,.filters input{{font:inherit;padding:6px;border:1px solid #767672;border-radius:8px}}
 .gal{{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}} .gal a{{text-decoration:none;color:#191919;font-size:12px;text-align:center}} .gal b,.gal span{{display:block}} .gal img{{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block}} .gal span{{color:#666}}
