@@ -17,7 +17,8 @@ Facts about the visit history that the code does not show:
 - **What the page counts.** Unanswered visits count as "tuntematon"; "ei lintu" answers are not visits (so 12 Dec shows 293, not 295). A chart that claims "today is low because birds are unlabelled" is wrong.
 - **Bursts are crops, not birds.** One bird can be cropped several times, and several birds are separate visits. Say "käyntiä", never "lintua". Overlapping tracks make `departure` the end of a track, not a bird leaving; use medians, and check single days (12 Dec holds 14 of the 15 visits over 60 s).
 - **Suggestions are from the model of that day.** Stored suggestions on answered visits predate the nightly retrained model, so their hit rate is the old model's. A nightly score in `models/runs.json` is not live accuracy.
-- **No other data exists.** No weather, temperature, food level, individual birds or second camera. Days without visits cannot tell "camera off" from "no birds": draw gaps, not zeros.
+- **Weather is in InfluxDB, not the visits.** Bucket `homeassistant`, `entity_id` `forecast_home` (met.no model for the home location, about hourly from 7 Dec): `temperature`, `state` (snowy, rainy, cloudy…), `cloud_coverage`, `wind_speed`, `wind_gust_speed`, `humidity`, `pressure`. It is a model, not a garden thermometer; `rtl433` has no usable outdoor sensor (its sub-zero readings are a misdecoded WH5 and car tyre sensors). The weather turned from cold and snowy (−2 to −6 °C, 12–15 Dec) to mild and rainy (0–4 °C) on the same day as the 15 Dec framing break, so the visit drop cannot be put on either. Show weather beside the counts as context; claim a weather effect only within one framing period.
+- **No other data exists.** No food level, individual birds or second camera. 8–11 Dec has no visits because the pipeline was not running yet. Days without visits cannot tell "camera off" from "no birds": draw gaps, not zeros.
 
 ## Rejected ideas
 
