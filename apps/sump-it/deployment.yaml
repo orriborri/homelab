@@ -15,7 +15,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: frontend
-          image: ghcr.io/orriborri/sump-it:frontend-8e23642cbbaab1b9fd3ad6508c5850e07eb8a26f@sha256:6391ad178199667911c80c3d1f886aed7d6464efa9f030df8f4420af81faa513
+          image: ghcr.io/orriborri/sump-it:frontend-7f8d063575ba555744ae1b6df9e8f346f43ab531@sha256:8b40ebe07651da691a1dde250b37361d6d9ce59f8ab5b57b701ea898fae91716
           ports:
             - name: http
               containerPort: 3000
@@ -32,7 +32,7 @@ spec:
             capabilities:
               drop: [ALL]
         - name: backend
-          image: ghcr.io/orriborri/sump-it:backend-8e23642cbbaab1b9fd3ad6508c5850e07eb8a26f@sha256:21034d7abce73c067f0e0e8cc25db6a00f5937cae50c4323805d285ec94d0062
+          image: ghcr.io/orriborri/sump-it:backend-7f8d063575ba555744ae1b6df9e8f346f43ab531@sha256:b500e12cf7629f81492590b6d4849880041b5a4121be7ac86aa406eff0a59542
           env:
             - name: DATABASE_URL
               valueFrom:
