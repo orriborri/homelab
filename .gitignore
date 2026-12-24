@@ -8,7 +8,8 @@
 .decrypted~*
 /talosconfig
 /talosconfig.*
-/.claude/
+/.claude/*
+!/.claude/skills/
 /controlplane.yaml
 /worker.yaml
 /wger-secrets-to-add.yaml
