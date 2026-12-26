@@ -11,3 +11,41 @@ spec:
   resources:
     requests:
       storage: 200Gi
+---
+# The music library on the NAS, read-only. A fixed path with Retain, so deleting the app or
+# claim never touches the music. Keep NFS's default hard mount: with `soft`, a NAS outage during
+# a scan looks like missing files, and Ferrotune deletes the songs with their favorites and history.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ferrotune-music
+spec:
+  capacity:
+    storage: 500Gi
+  accessModes:
+    - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - nfsvers=4.1
+  nfs:
+    server: 192.168.1.244
+    path: /CHANGE-ME # the music folder's path on the NAS
+    readOnly: true
+  claimRef:
+    namespace: default
+    name: ferrotune-music
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ferrotune-music
+  namespace: default
+spec:
+  storageClassName: ""
+  volumeName: ferrotune-music
+  accessModes:
+    - ReadOnlyMany
+  resources:
+    requests:
+      storage: 500Gi
