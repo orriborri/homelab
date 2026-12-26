@@ -11,3 +11,42 @@ spec:
   resources:
     requests:
       storage: 200Gi
+---
+# The music library: HomeLab/music on the NAS. Add music there; Ferrotune only reads it (the
+# container mount is read-only). The volume itself is writable so that Kubernetes can create the
+# folder on first start. A fixed path with Retain, so deleting the app or claim never touches it.
+# Keep NFS's default hard mount: with `soft`, a NAS outage during a scan looks like missing files,
+# and Ferrotune deletes the songs with their favorites and history.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ferrotune-music
+spec:
+  capacity:
+    storage: 500Gi
+  accessModes:
+    - ReadWriteMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - nfsvers=4.1
+  nfs:
+    server: 192.168.1.244
+    path: /volume3/HomeLab
+  claimRef:
+    namespace: default
+    name: ferrotune-music
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ferrotune-music
+  namespace: default
+spec:
+  storageClassName: ""
+  volumeName: ferrotune-music
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 500Gi

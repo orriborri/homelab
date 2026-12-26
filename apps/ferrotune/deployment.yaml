@@ -54,6 +54,10 @@ spec:
               mountPath: /data
             - name: podcasts
               mountPath: /podcasts
+            - name: music
+              mountPath: /music
+              subPath: music
+              readOnly: true
             - name: postgres-ca
               mountPath: /etc/postgres-ca
               readOnly: true
@@ -65,6 +69,9 @@ spec:
         - name: podcasts
           persistentVolumeClaim:
             claimName: ferrotune-podcasts
+        - name: music
+          persistentVolumeClaim:
+            claimName: ferrotune-music
         - name: postgres-ca
           secret:
             secretName: shared-postgres-ca
