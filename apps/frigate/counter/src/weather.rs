@@ -93,12 +93,14 @@ fn parse(xml: &str) -> Hours {
     out
 }
 
-/// One local day's weather: lowest and highest temperature, and rain summed over the hours that report it.
+/// One local day's weather: lowest and highest temperature, rain summed over the hours that report it,
+/// and the day's latest snow depth.
 #[derive(Debug, Default, PartialEq)]
 pub struct Day {
     pub t_min: Option<f64>,
     pub t_max: Option<f64>,
     pub rain: Option<f64>,
+    pub snow: Option<f64>,
 }
 
 pub fn days(hours: &Hours) -> BTreeMap<NaiveDate, Day> {
@@ -112,6 +114,7 @@ pub fn days(hours: &Hours) -> BTreeMap<NaiveDate, Day> {
                     day.t_max = Some(day.t_max.map_or(*x, |m| m.max(*x)));
                 }
                 "r_1h" => day.rain = Some(day.rain.unwrap_or(0.0) + x.max(0.0)),
+                "snow_aws" => day.snow = Some(*x),
                 _ => {}
             }
         }
@@ -158,10 +161,11 @@ mod tests {
         let mut h = parse(SAMPLE);
         // 22:30Z is 00:30 the next day in Helsinki
         h.insert("2026-12-12T22:00:00Z".parse().unwrap(), vec![("t2m".into(), -9.0), ("r_1h".into(), 0.4)]);
-        h.insert("2026-12-12T11:00:00Z".parse().unwrap(), vec![("r_1h".into(), 1.2)]);
+        h.insert("2026-12-12T11:00:00Z".parse().unwrap(), vec![("r_1h".into(), 1.2), ("snow_aws".into(), 12.0)]);
+        h.insert("2026-12-12T12:00:00Z".parse().unwrap(), vec![("snow_aws".into(), 11.0)]);
         let d = days(&h);
         let day = |s: &str| &d[&s.parse::<NaiveDate>().unwrap()];
-        assert_eq!(day("2026-12-12"), &Day { t_min: Some(-3.2), t_max: Some(-2.9), rain: Some(1.2) });
-        assert_eq!(day("2026-12-13"), &Day { t_min: Some(-9.0), t_max: Some(-9.0), rain: Some(0.4) });
+        assert_eq!(day("2026-12-12"), &Day { t_min: Some(-3.2), t_max: Some(-2.9), rain: Some(1.2), snow: Some(11.0) });
+        assert_eq!(day("2026-12-13"), &Day { t_min: Some(-9.0), t_max: Some(-9.0), rain: Some(0.4), snow: None });
     }
 }

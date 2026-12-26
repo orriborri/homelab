@@ -642,7 +642,7 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
     }
     let dmax = days.values().copied().max().unwrap_or(0);
     let weather = crate::weather::days(&app.state.lock().await.weather);
-    // "−6…−2° · 1,2 mm": FMI Porvoo, the day's lowest and highest temperature and its rain
+    // "−6…−2° · 1,2 mm · lunta 12 cm": FMI Porvoo, the day's lowest and highest temperature, its rain and latest snow depth
     let num = |x: f64, digits: usize| format!("{x:.digits$}").replace('-', "−").replace('.', ",");
     let sky = |d: &str| -> String {
         let Some(w) = d.parse().ok().and_then(|d: chrono::NaiveDate| weather.get(&d)) else { return String::new() };
@@ -655,7 +655,11 @@ async fn stats(State(app): State<Shared>) -> Html<String> {
             Some(r) if r >= 0.05 => format!("{}{} mm", if t.is_empty() { "" } else { " · " }, num(r, 1)),
             _ => String::new(),
         };
-        t + &rain
+        let snow = match w.snow {
+            Some(s) if s >= 0.5 => format!("{}<span class=snow>lunta {} cm</span>", if t.is_empty() && rain.is_empty() { "" } else { "<span class=dot> · </span>" }, num(s, 0)),
+            _ => String::new(),
+        };
+        t + &rain + &snow
     };
     let day_rows: String = days
         .iter()
@@ -908,7 +912,7 @@ table.t{{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}}
 .pager{{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:12px 0}}
 @media (min-width:701px){{table.tight{{width:auto;min-width:50%}} .tight td:has(.bar){{width:320px}}}}
 @media (max-width:700px){{body{{font-size:16px}} .recent.mini{{display:flex;gap:6px;margin:0 0 10px;padding:0;border:0;overflow-x:auto;scroll-snap-type:x proximity}} .recent.mini a{{width:60px;font-size:11px;scroll-snap-align:start}} .recent.mini img{{width:60px;height:60px}} .recent.mini small{{display:none}} main:has(.recent.mini) .recent.full,main:has(.recent.mini) h2.sub{{display:none}} .suggest:has([data-accept]) > span:first-child{{display:none}}}}
-@media (max-width:700px){{.group .actions{{position:sticky;bottom:0;z-index:1;background:#fff;margin:10px -14px 0;padding:8px 14px;border-top:1px solid #e3e3e0;border-radius:0 0 10px 10px}} header>span{{white-space:normal}} .tile.wait{{grid-column:1/-1}} .t .last{{display:block;font-size:12px;color:#666}} .filters{{flex-wrap:nowrap}} .filters select{{flex:1 1 0;min-width:0}} .filters input{{flex:1.35 1 0;min-width:0}} .t .when{{display:none}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
+@media (max-width:700px){{.group .actions{{position:sticky;bottom:0;z-index:1;background:#fff;margin:10px -14px 0;padding:8px 14px;border-top:1px solid #e3e3e0;border-radius:0 0 10px 10px}} header>span{{white-space:normal}} .tile.wait{{grid-column:1/-1}} .t .last{{display:block;font-size:12px;color:#666}} .filters{{flex-wrap:nowrap}} .filters select{{flex:1 1 0;min-width:0}} .filters input{{flex:1.35 1 0;min-width:0}} .t .when,.sky .dot{{display:none}} .sky .snow{{display:block}} .t th,.t td{{padding:4px}} .t td:has(.bar){{width:28%;min-width:60px}}}}
 </style></head><body>
 <header><nav aria-label="Sivut">{nav}</nav><span>{status_line}</span></header>
 <main><h1 class=sr>{title}</h1>{body}</main>
@@ -1071,7 +1075,7 @@ mod tests {
     #[test]
     fn phone_layout_rules_are_in_the_stylesheet() {
         let html = shell("t", "", "", "/").0;
-        for rule in ["@media (pointer:coarse){", "button,.tabs a,", "min-height:44px", ".notice:empty{display:none}", ".t .when{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
+        for rule in ["@media (pointer:coarse){", "button,.tabs a,", "min-height:44px", ".notice:empty{display:none}", ".t .when,.sky .dot{display:none}", "font-size:16px", "flex-wrap:wrap", "white-space:nowrap", ".crop{max-height:42vh"] {
             assert!(html.contains(rule), "missing {rule}");
         }
     }
