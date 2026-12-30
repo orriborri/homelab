@@ -20,7 +20,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: ferrotune
-          image: ghcr.io/orriborri/ferrotune:sha-455f310@sha256:b88043e905caf1b20879216c30db7cbdfb6c3fcf2247dde5bc9b4cbc4210a334
+          image: ghcr.io/orriborri/ferrotune:sha-9c0c86e@sha256:c9c0ced34a07d043d3d266880f3b11b0939e422ab9b876b01c8e7b88b22c73f1
           env:
             - name: PG_PASSWORD
               valueFrom:
